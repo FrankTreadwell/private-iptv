@@ -1,0 +1,444 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../core/app_controller.dart';
+import '../core/device.dart';
+import '../core/epg.dart';
+import '../core/gateway.dart';
+import '../core/m3u.dart';
+import 'favorite_button.dart';
+import 'guide_screen.dart';
+import 'player_screen.dart';
+import 'settings_screen.dart';
+import 'setup_screen.dart';
+import 'sync_client_screen.dart';
+import 'sync_ui.dart';
+import 'vpn_badge.dart';
+
+const _allGroups = '';
+const _favGroup = '\u0000favorites'; // can't clash with a real group name
+
+class ChannelsScreen extends StatefulWidget {
+  const ChannelsScreen({super.key});
+
+  @override
+  State<ChannelsScreen> createState() => _ChannelsScreenState();
+}
+
+class _ChannelsScreenState extends State<ChannelsScreen> {
+  final app = AppController.instance;
+  final _search = TextEditingController();
+  Timer? _debounce;
+  String _query = '';
+  String _group = _allGroups;
+  late List<Channel> _visible = app.playlist?.channels ?? const [];
+  Playlist? _filteredFrom;
+  Timer? _minute; // keeps "now playing" current
+
+  AppLifecycleListener? _lifecycle;
+
+  @override
+  void initState() {
+    super.initState();
+    app.addListener(_onApp);
+    if (Device.isTv) {
+      // Coming back from the TV home screen: put focus back on the list so
+      // the remote works straight away.
+      _lifecycle = AppLifecycleListener(onResume: () {
+        final pf = FocusManager.instance.primaryFocus;
+        if (mounted && (ModalRoute.of(context)?.isCurrent ?? false) && (pf == null || pf is FocusScopeNode)) {
+          _focusResults();
+        }
+      });
+    }
+    _minute = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (mounted && app.epg != null) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _minute?.cancel();
+    app.removeListener(_onApp);
+    _debounce?.cancel();
+    _search.dispose();
+    _searchFocus.dispose();
+    _firstChannel.dispose();
+    _lifecycle?.dispose();
+    super.dispose();
+  }
+
+  void _onApp() {
+    if (app.playlist != _filteredFrom || _group == _favGroup) _refilter();
+    if (mounted) setState(() {});
+  }
+
+  void _refilter() {
+    final pl = app.playlist;
+    _filteredFrom = pl;
+    if (pl == null) {
+      _visible = const [];
+      return;
+    }
+    final q = _query.toLowerCase();
+    final g = _group;
+    if (g == _favGroup) {
+      _visible = [
+        for (final c in app.favoriteChannels)
+          if (q.isEmpty || c.searchKey.contains(q)) c,
+      ];
+      return;
+    }
+    if (q.isEmpty && g == _allGroups) {
+      _visible = pl.channels;
+      return;
+    }
+    _visible = [
+      for (final c in pl.channels)
+        if ((g == _allGroups || c.group == g) && (q.isEmpty || c.searchKey.contains(q))) c,
+    ];
+  }
+
+  void _onSearch(String v) {
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 150), () {
+      setState(() {
+        _query = v.trim();
+        _refilter();
+      });
+    });
+  }
+
+  void _setGroup(String g) => setState(() {
+        _group = g;
+        _refilter();
+      });
+
+  void _open(int i) {
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => PlayerScreen(channels: _visible, startIndex: i)));
+  }
+
+  Future<void> _logout() async {
+    await app.disconnect();
+    if (!mounted) return;
+    Navigator.of(context).pushReplacement(
+        MaterialPageRoute(builder: (_) => app.managedByPc ? const SyncClientScreen(autoConnect: false) : const SetupScreen()));
+  }
+
+  final _searchFocus = FocusNode(debugLabel: 'search');
+  final _firstChannel = FocusNode(debugLabel: 'first channel');
+
+  /// Move focus from the search box to the results (remote/keyboard).
+  void _focusResults() {
+    if (_firstChannel.context != null) {
+      _firstChannel.requestFocus();
+    } else {
+      _searchFocus.focusInDirection(TraversalDirection.down);
+    }
+  }
+
+  /// Back/Escape: leave the search box, then clear the search, then hide the
+  /// app (Android) rather than closing it.
+  void _onBack() {
+    if (_searchFocus.hasFocus) {
+      _focusResults();
+    } else if (_search.text.isNotEmpty) {
+      _search.clear();
+      _onSearch('');
+    } else if (Platform.isAndroid) {
+      Device.moveToBack();
+    }
+  }
+
+  // A text field normally keeps the arrow keys (to move the cursor), which
+  // traps TV remotes in it; here up/down always leave the field.
+  Widget _searchField() => Shortcuts(
+        shortcuts: const {
+          SingleActivator(LogicalKeyboardKey.arrowDown): DirectionalFocusIntent(TraversalDirection.down),
+          SingleActivator(LogicalKeyboardKey.arrowUp): DirectionalFocusIntent(TraversalDirection.up),
+          SingleActivator(LogicalKeyboardKey.escape): DismissIntent(),
+        },
+        child: Actions(
+          actions: {DismissIntent: CallbackAction<DismissIntent>(onInvoke: (_) => _focusResults())},
+          child: TextField(
+            controller: _search,
+            focusNode: _searchFocus,
+            onChanged: _onSearch,
+            textInputAction: TextInputAction.search,
+            onSubmitted: (_) => _focusResults(),
+            decoration: InputDecoration(
+              hintText: 'Search ${app.playlist?.channels.length ?? 0} channels',
+              prefixIcon: const Icon(Icons.search),
+              border: InputBorder.none,
+            ),
+          ),
+        ),
+      );
+
+  Widget _favToggle() => IconButton(
+        tooltip: _group == _favGroup ? 'Show all channels' : 'Show favorites',
+        isSelected: _group == _favGroup,
+        icon: const Icon(Icons.star_border),
+        selectedIcon: const Icon(Icons.star, color: Colors.amber),
+        onPressed: () => _setGroup(_group == _favGroup ? _allGroups : _favGroup),
+      );
+
+  Widget _groupsButton(List<String> groups) =>
+      IconButton(tooltip: 'Groups', icon: const Icon(Icons.filter_list), onPressed: () => _pickGroupSheet(groups));
+
+  Widget _guideButton() => IconButton(
+        tooltip: 'TV guide',
+        icon: const Icon(Icons.calendar_view_day),
+        onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => GuideScreen(channels: _visible))),
+      );
+
+  /// Phone: sync status; PC: settings.
+  void _openSettingsOrSync() {
+    if (!app.managedByPc) {
+      Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
+      return;
+    }
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Managed by your PC'),
+        content: const Column(mainAxisSize: MainAxisSize.min, children: [
+          Text('VPN, playlist, guides and favorites are set in the app on your PC; changes there appear here automatically.'),
+          SizedBox(height: 16),
+          PhoneSyncStatus(),
+        ]),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
+      ),
+    );
+  }
+
+  PreferredSizeWidget _wideAppBar(List<String> groups, bool wide) => AppBar(
+        title: _searchField(),
+        actions: [
+          _favToggle(),
+          if (!wide && groups.isNotEmpty) _groupsButton(groups),
+          _guideButton(),
+          IconButton(
+            tooltip: app.managedByPc ? 'Sync with PC' : 'Settings',
+            icon: Icon(app.managedByPc ? Icons.sync : Icons.settings),
+            onPressed: _openSettingsOrSync,
+          ),
+          IconButton(
+              tooltip: 'Reload playlist', icon: const Icon(Icons.refresh), onPressed: app.vpnUp && !app.busy ? app.reloadPlaylist : null),
+          const Padding(padding: EdgeInsets.symmetric(horizontal: 8), child: VpnBadge()),
+          IconButton(tooltip: 'Disconnect', icon: const Icon(Icons.logout), onPressed: _logout),
+        ],
+      );
+
+  /// Phones: search on its own row; rarely used actions in a ⋮ menu.
+  PreferredSizeWidget _compactAppBar(List<String> groups) => AppBar(
+        titleSpacing: 8,
+        title: const VpnBadge(compact: true),
+        actions: [
+          _favToggle(),
+          if (groups.isNotEmpty) _groupsButton(groups),
+          _guideButton(),
+          PopupMenuButton<String>(
+            onSelected: (v) {
+              switch (v) {
+                case 'settings':
+                  _openSettingsOrSync();
+                case 'reload':
+                  app.reloadPlaylist();
+                case 'disconnect':
+                  _logout();
+              }
+            },
+            itemBuilder: (_) => [
+              PopupMenuItem(
+                value: 'settings',
+                child: ListTile(
+                  leading: Icon(app.managedByPc ? Icons.sync : Icons.settings),
+                  title: Text(app.managedByPc ? 'Sync with PC' : 'Settings'),
+                ),
+              ),
+              PopupMenuItem(
+                value: 'reload',
+                enabled: app.vpnUp && !app.busy,
+                child: const ListTile(leading: Icon(Icons.refresh), title: Text('Reload channels')),
+              ),
+              const PopupMenuItem(value: 'disconnect', child: ListTile(leading: Icon(Icons.logout), title: Text('Disconnect'))),
+            ],
+          ),
+        ],
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(52),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+            child: Material(
+              color: Theme.of(context).colorScheme.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(24),
+              child: SizedBox(height: 44, child: _searchField()),
+            ),
+          ),
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final width = MediaQuery.sizeOf(context).width;
+    final wide = width >= 900;
+    final compact = width < 700;
+    final groups = app.playlist?.groups ?? const <String>[];
+    return PopScope(
+      // Android: Back never closes the app from here (see _onBack).
+      canPop: !Platform.isAndroid,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _onBack();
+      },
+      child: Scaffold(
+        appBar: compact ? _compactAppBar(groups) : _wideAppBar(groups, wide),
+        body: Column(
+          children: [
+            if (!app.vpnUp)
+              MaterialBanner(
+                backgroundColor: Theme.of(context).colorScheme.errorContainer,
+                content: Text('VPN is ${app.vpn.state}. Playback and all network access are blocked.'
+                    '${app.vpn.error != null ? '\n${app.vpn.error}' : ''}'),
+                actions: [TextButton(onPressed: _logout, child: const Text('Back to setup'))],
+              ),
+            const SaveErrorBanner(),
+            if (app.busy) const LinearProgressIndicator(),
+            Expanded(
+              child: Row(
+                children: [
+                  if (wide)
+                    SizedBox(
+                      width: 260,
+                      child: _GroupList(groups: groups, selected: _group, onSelect: _setGroup, favCount: app.settings.favorites.length),
+                    ),
+                  if (wide) const VerticalDivider(width: 1),
+                  Expanded(child: _channelList()),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _channelList() {
+    if (_visible.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            _group == _favGroup && _query.isEmpty
+                ? 'No favorites yet.\nTap the ☆ next to a channel, or the ☆ in the player, to add one.'
+                : 'No channels',
+            textAlign: TextAlign.center,
+          ),
+        ),
+      );
+    }
+    final gw = app.gateway;
+    final logos = app.settings.showLogos && gw != null && app.vpnUp;
+    final epg = app.epg;
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    return ListView.builder(
+      itemCount: _visible.length,
+      itemExtent: 60, // fixed extent: O(1) layout for huge lists
+      itemBuilder: (context, i) {
+        final c = _visible[i];
+        final routable = Gateway.isRoutable(c.url);
+        final (cur, next) = epg?.nowNext(c, nowSec) ?? (null, null);
+        final subtitle = !routable
+            ? 'Unsupported protocol (cannot route through VPN)'
+            : cur != null
+                ? '${cur.title}  ${timeRange(cur)}${next != null ? '  ·  Next: ${next.title}' : ''}'
+                : next != null
+                    ? 'Next: ${next.title}  ${hhmm(next.startTime)}'
+                    : c.group;
+        return ListTile(
+          key: ValueKey(c.index),
+          // TV: start on the first channel, not the search box.
+          focusNode: i == 0 ? _firstChannel : null,
+          autofocus: i == 0 && Device.isTv,
+          enabled: routable,
+          leading: SizedBox.square(
+            dimension: 40,
+            child: logos && c.logo.isNotEmpty && Gateway.isRoutable(c.logo) ? _Logo(gw.fetch(c.logo)) : const Icon(Icons.live_tv),
+          ),
+          title: Text(c.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+          subtitle: Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis),
+          trailing: FavoriteButton(channel: c),
+          onTap: routable && app.vpnUp ? () => _open(i) : null,
+          onLongPress: () => app.toggleFavorite(c),
+        );
+      },
+    );
+  }
+
+  void _pickGroupSheet(List<String> groups) {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => _GroupList(
+        groups: groups,
+        selected: _group,
+        favCount: app.settings.favorites.length,
+        onSelect: (g) {
+          Navigator.pop(ctx);
+          _setGroup(g);
+        },
+      ),
+    );
+  }
+}
+
+class _GroupList extends StatelessWidget {
+  const _GroupList({required this.groups, required this.selected, required this.onSelect, required this.favCount});
+  final List<String> groups;
+  final String selected;
+  final ValueChanged<String> onSelect;
+  final int favCount;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView.builder(
+      itemCount: groups.length + 2,
+      itemExtent: 44,
+      itemBuilder: (context, i) {
+        final g = switch (i) { 0 => _allGroups, 1 => _favGroup, _ => groups[i - 2] };
+        return ListTile(
+          dense: true,
+          selected: g == selected,
+          leading: i == 1 ? const Icon(Icons.star, color: Colors.amber, size: 20) : null,
+          title: Text(
+            switch (i) { 0 => 'All channels', 1 => 'Favorites ($favCount)', _ => g },
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          onTap: () => onSelect(g),
+        );
+      },
+    );
+  }
+}
+
+class _Logo extends StatelessWidget {
+  const _Logo(this.url);
+  final String url;
+
+  @override
+  Widget build(BuildContext context) {
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    return Image.network(
+      url,
+      cacheWidth: (40 * dpr).round(), // decode at display size
+      fit: BoxFit.contain,
+      filterQuality: FilterQuality.low,
+      gaplessPlayback: true,
+      errorBuilder: (_, __, ___) => const Icon(Icons.live_tv),
+    );
+  }
+}

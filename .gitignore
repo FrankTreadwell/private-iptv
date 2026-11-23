@@ -1,0 +1,14 @@
+.dart_tool/
+.packages
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+native/out/
+android/app/src/main/jniLibs/**/*.so
+*.h
+!windows/**/*.h
+
+# IDE / local tool state
+.idea/
+*.iml
+.claude/settings.local.json

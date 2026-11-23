@@ -1,0 +1,408 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart';
+
+import 'epg.dart';
+import 'favorites_carry_over.dart';
+import 'gateway.dart';
+import 'm3u.dart';
+import 'settings_store.dart';
+import 'vpn_core.dart';
+import 'sync_controller.dart';
+import 'xtream.dart';
+
+/// App-wide state: VPN status (polled from the Go core), gateway, playlist.
+class AppController extends ChangeNotifier {
+  AppController._();
+  static final AppController instance = AppController._();
+
+  Settings settings = Settings();
+  VpnStatus vpn = VpnStatus.disconnected;
+  Gateway? gateway;
+  Playlist? playlist;
+  Epg? epg;
+  bool epgLoading = false;
+  String? epgError;
+  Timer? _epgRefresh;
+  bool busy = false;
+  String? busyText;
+  String? error;
+  Timer? _poll;
+
+  /// True only when the tunnel is verified and healthy. Playback is gated on this.
+  bool get vpnUp => vpn.healthy && gateway != null && gateway!.isValid;
+
+  /// PC: serves settings to phones. Phone: receives them. (null in tests)
+  PcSyncServer? pcSync;
+  PhoneSyncClient? phoneSync;
+
+  /// On the phone everything is configured on the PC; local edits are off.
+  bool get managedByPc => phoneSync != null;
+
+  Future<void> init() async {
+    settings = await SettingsStore.load();
+    if (Platform.isWindows) {
+      pcSync = PcSyncServer(this)..start();
+    } else if (Platform.isAndroid) {
+      phoneSync = PhoneSyncClient(this)..start();
+    }
+    notifyListeners();
+  }
+
+  /// Phone: applies settings pushed by the PC, doing only what the change
+  /// needs (reconnect VPN, reload channels, or just reload the guide).
+  Future<void> applyRemoteSettings(Map<String, dynamic> payload) => _applyPayload(payload, publish: false);
+
+  /// PC: take over a setup a phone/TV still holds (after the PC lost its own),
+  /// save it and send it to every device.
+  Future<void> adoptSettings(Map<String, dynamic> payload) => _applyPayload(payload, publish: true);
+
+  Future<void> _applyPayload(Map<String, dynamic> payload, {required bool publish}) async {
+    final old = settings;
+    final oldPayload = jsonEncode(old.toSyncPayload());
+    final next = Settings(username: old.username, password: old.password)
+      ..syncState = old.syncState
+      // Safety net: remember what this device had before it was changed
+      // (only a real, different setup; never overwrite it with an empty one).
+      ..backupPayload = old.complete && oldPayload != jsonEncode(payload) ? oldPayload : old.backupPayload
+      ..applySyncPayload(payload);
+    if (publish) {
+      next.autoConnect = old.autoConnect; // keep the PC's own launch preference
+    }
+    settings = next;
+    await (publish ? SettingsStore.save(next) : SettingsStore.saveQuietly(next));
+    notifyListeners();
+    if (!vpnUp || busy) return; // not connected yet: the start screen connects with these
+    if (next.vpnFingerprint != old.vpnFingerprint) {
+      await disconnect();
+      await connectAndLoad(next);
+    } else if (next.playlistFingerprint != old.playlistFingerprint) {
+      await reloadPlaylist();
+    } else if (next.guideFingerprint != old.guideFingerprint) {
+      await loadEpg();
+    }
+  }
+
+  void _setBusy(String? text) {
+    busy = text != null;
+    busyText = text;
+    notifyListeners();
+  }
+
+  /// Connects the VPN, then downloads the channel list through it.
+  Future<bool> connectAndLoad(Settings s) async {
+    if (s.syncState.isEmpty) s.syncState = settings.syncState; // keep sync key/pairing
+    settings = s;
+    error = null;
+    await SettingsStore.save(s);
+    _setBusy('Connecting to PIA…');
+    try {
+      final st = await VpnCore.connect(username: s.username, password: s.password, region: s.region);
+      _apply(st);
+      if (!st.healthy) {
+        error = st.error ?? 'VPN connection failed';
+        return false;
+      }
+      _startPolling();
+      _setBusy('Loading channels through VPN…');
+      playlist = await _loadPlaylist(s);
+      if (playlist!.channels.isEmpty) {
+        error = 'The playlist contained no channels.';
+        return false;
+      }
+      await _carryOver();
+      unawaited(loadEpg());
+      return true;
+    } catch (e) {
+      error = '$e';
+      return false;
+    } finally {
+      _setBusy(null);
+    }
+  }
+
+  Future<void> reloadPlaylist() async {
+    if (!vpnUp) return;
+    _setBusy('Reloading channels through VPN…');
+    try {
+      playlist = await _loadPlaylist(settings);
+      await _carryOver();
+    } catch (e) {
+      error = '$e';
+    } finally {
+      _setBusy(null);
+    }
+    unawaited(loadEpg());
+  }
+
+  /// Switches to a different playlist while staying connected. The new list is
+  /// downloaded (through the VPN) before anything is replaced, so a bad URL
+  /// leaves the current channels in place. Returns an error message or null.
+  Future<String?> changePlaylist(PlaylistSourceValue v) async {
+    if (!vpnUp) return 'VPN is not connected';
+    final probe = Settings()..apply(v);
+    final url = probe.effectivePlaylistUrl;
+    if (url.isEmpty) return 'Playlist details are incomplete';
+    _setBusy('Loading new playlist through VPN…');
+    try {
+      final pl = await _loadPlaylist(probe);
+      if (pl.channels.isEmpty) return 'That playlist contained no channels.';
+      playlist = pl;
+      settings.apply(v);
+      carryOverFavorites(pl.channels, settings.favorites, settings.guideMaps);
+      await SettingsStore.save(settings);
+    } catch (e) {
+      return '$e';
+    } finally {
+      _setBusy(null);
+    }
+    unawaited(loadEpg());
+    return null;
+  }
+
+  // ---- Favorites ----
+
+  /// PC: re-match favorites and guide pins to the loaded playlist (see
+  /// carryOverFavorites); the phone/TV gets the result from the PC.
+  Future<void> _carryOver() async {
+    final pl = playlist;
+    if (pl == null || managedByPc) return;
+    if (carryOverFavorites(pl.channels, settings.favorites, settings.guideMaps)) {
+      notifyListeners();
+      await SettingsStore.save(settings);
+    }
+  }
+
+  bool isFavorite(Channel c) => settings.favorites.contains(c.favKey);
+
+  Future<void> toggleFavorite(Channel c) async {
+    if (managedByPc) return; // the PC owns favorites
+    final k = c.favKey;
+    if (!settings.favorites.remove(k)) settings.favorites.add(k);
+    notifyListeners();
+    await SettingsStore.save(settings);
+  }
+
+  /// Pins (or with null, unpins) a favorite's guide to a channel in a guide
+  /// source, then reloads the guide.
+  Future<void> setGuideMapping(Channel c, GuideMapping? m) async {
+    if (managedByPc) return;
+    if (m == null) {
+      settings.guideMaps.remove(c.favKey);
+    } else {
+      settings.guideMaps[c.favKey] = m;
+    }
+    notifyListeners();
+    await SettingsStore.save(settings);
+    await loadEpg();
+  }
+
+  /// Saves several pins at once (auto-find), then reloads the guide once.
+  Future<void> setGuideMappings(Map<Channel, GuideMapping> ms) async {
+    if (managedByPc) return;
+    for (final e in ms.entries) {
+      settings.guideMaps[e.key.favKey] = e.value;
+    }
+    notifyListeners();
+    await SettingsStore.save(settings);
+    await loadEpg();
+  }
+
+  /// Favorite channels from the current playlist, in the order they were added.
+  List<Channel> get favoriteChannels {
+    final pl = playlist;
+    if (pl == null || settings.favorites.isEmpty) return const [];
+    final byKey = <String, Channel>{};
+    for (final c in pl.channels) {
+      byKey.putIfAbsent(c.favKey, () => c);
+    }
+    return [
+      for (final k in settings.favorites)
+        if (byKey[k] case final c?) c,
+    ];
+  }
+
+  /// Guide sources in effect: playlist header URLs (if enabled) + user URLs.
+  List<String> get epgUrls {
+    final out = <String>[];
+    void add(String u) {
+      if (Gateway.isRoutable(u) && !out.contains(u)) out.add(u);
+    }
+
+    if (settings.usePlaylistEpg) {
+      playlist?.epgUrls.forEach(add);
+      settings.providerEpgUrls.forEach(add);
+    }
+    splitUrls(settings.epgUrl).forEach(add);
+    return out;
+  }
+
+  /// Phone/TV: guide received from the PC.
+  void setRemoteEpg(Epg e) {
+    epg = e;
+    epgError = null;
+    epgLoading = false;
+    notifyListeners();
+  }
+
+  /// Downloads all guide sources through the VPN (non-blocking for the UI).
+  Future<void> loadEpg() async {
+    _epgRefresh?.cancel();
+    // Phone/TV: the PC sends its finished guide (see PhoneSyncClient); only
+    // download guides here when the PC can't be reached.
+    if (phoneSync != null && !phoneSync!.pcUnreachable) {
+      notifyListeners();
+      return;
+    }
+    final pl = playlist;
+    final urls = [...epgUrls];
+    // Guide channels the user picked for favorites. Their sources are fetched
+    // only for those pins ("map only"), never auto-matched to other channels.
+    final maps = <({String key, String url, String id})>[];
+    final mapOnly = <String>[];
+    for (final c in favoriteChannels) {
+      final m = settings.guideMaps[c.favKey];
+      if (m == null || !Gateway.isRoutable(m.url)) continue;
+      maps.add((key: c.epgKey, url: m.url, id: m.id));
+      if (!urls.contains(m.url)) {
+        urls.add(m.url);
+        mapOnly.add(m.url);
+      }
+    }
+    if (pl == null || urls.isEmpty) {
+      epg = null;
+      epgError = pl == null ? null : 'No guide source configured';
+      notifyListeners();
+      return;
+    }
+    if (epgLoading) {
+      _epgReloadPending = true; // settings changed mid-load: run again after
+      return;
+    }
+    if (!vpnUp) {
+      epgError = 'VPN is down; guide download blocked';
+      notifyListeners();
+      return;
+    }
+    epgLoading = true;
+    epgError = null;
+    notifyListeners();
+    try {
+      final req = Epg.buildRequest(urls, pl.channels, maps: maps, mapOnly: mapOnly);
+      final e = await VpnCore.loadEpg(req);
+      epg = e;
+      final failed = e.sources.where((s) => !s.ok).toList();
+      if (failed.isNotEmpty) epgError = failed.map((s) => redactUrl('${s.url}: ${s.error}')).join('\n');
+    } catch (e) {
+      epgError = '$e';
+    } finally {
+      epgLoading = false;
+      // Guides cover ~36h; refresh well before they run out.
+      _epgRefresh = Timer(const Duration(hours: 6), loadEpg);
+      notifyListeners();
+    }
+    if (_epgReloadPending) {
+      _epgReloadPending = false;
+      unawaited(loadEpg());
+    }
+  }
+
+  bool _epgReloadPending = false;
+
+  Future<void> updateGuideSettings({required String epgUrl, required bool usePlaylistEpg, required bool showLogos}) async {
+    settings
+      ..epgUrl = epgUrl
+      ..usePlaylistEpg = usePlaylistEpg
+      ..showLogos = showLogos;
+    await SettingsStore.save(settings);
+    notifyListeners();
+    await loadEpg();
+  }
+
+  /// Downloads the channel list for [s] through the VPN.
+  /// Provider login uses the Xtream player_api.php (what TiviMate/Smarters
+  /// use), falling back to the get.php M3U only if the API does not exist.
+  Future<Playlist> _loadPlaylist(Settings s) async {
+    final gw = gateway;
+    if (gw == null || !vpnUp) throw StateError('VPN is not connected');
+    final login = s.source == PlaylistSource.login;
+    final x = login ? Xtream(Settings.normalizeServer(s.iptvServer), s.iptvUser, s.iptvPass) : Xtream.fromM3uUrl(s.playlistUrl);
+    if (x != null) {
+      String? ext;
+      try {
+        ext = Xtream.checkAuth(utf8.decode(await fetchViaVpn(gw.fetch(x.authUrl)), allowMalformed: true));
+      } on ProviderHttpException catch (e) {
+        if (e.status != 404) rethrow; // no API on this server: try the M3U below
+      } on XtreamNotApi {
+        if (login) rethrow; // an M3U link that only looked like Xtream: load it as M3U
+      }
+      if (ext != null) {
+        _setBusy('Loading channels through VPN…');
+        final cats = await fetchViaVpn(gw.fetch(x.categoriesUrl)).then((b) => utf8.decode(b, allowMalformed: true)).catchError((_) => '[]');
+        final streams = await fetchViaVpn(gw.fetch(x.streamsUrl), timeout: const Duration(seconds: 90));
+        final format = ext;
+        return Isolate.run(() => x.buildPlaylist(cats, utf8.decode(streams, allowMalformed: true), format));
+      }
+    }
+    final bytes = await fetchViaVpn(gw.fetch(s.effectivePlaylistUrl), timeout: const Duration(seconds: 60));
+    return Isolate.run(() => parseM3u(utf8.decode(bytes, allowMalformed: true)));
+  }
+
+  /// Fetches a gateway URL. Never touches the network directly: the client is
+  /// pinned to loopback with proxies disabled.
+  static Future<Uint8List> fetchViaVpn(String gatewayUrl, {Duration timeout = const Duration(seconds: 30)}) async {
+    final uri = Uri.parse(gatewayUrl);
+    if (uri.host != '127.0.0.1') throw StateError('refusing non-gateway URL');
+    final client = HttpClient()
+      ..findProxy = ((_) => 'DIRECT')
+      // Providers (often behind Cloudflare) block the default "Dart/x" agent.
+      ..userAgent = kPlayerUserAgent
+      ..connectionTimeout = const Duration(seconds: 5);
+    try {
+      final req = await client.getUrl(uri).timeout(timeout);
+      final resp = await req.close().timeout(timeout);
+      // The gateway's own 503 means the tunnel is down. It sends text/plain;
+      // a provider 503 is passed through as-is.
+      if (resp.statusCode == 503 && resp.headers.value('x-iptv-gateway') == 'down') {
+        throw StateError('VPN is down — request blocked');
+      }
+      if (resp.statusCode != 200) {
+        await resp.drain<void>().catchError((_) {});
+        throw ProviderHttpException(resp.statusCode);
+      }
+      final b = BytesBuilder(copy: false);
+      await resp.forEach(b.add).timeout(timeout);
+      return b.takeBytes();
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<void> disconnect() async {
+    _epgRefresh?.cancel();
+    _poll?.cancel();
+    _poll = null;
+    await VpnCore.disconnect();
+    _apply(VpnCore.status());
+  }
+
+  void _startPolling() {
+    _poll?.cancel();
+    _poll = Timer.periodic(const Duration(seconds: 1), (_) => _apply(VpnCore.status()));
+  }
+
+  void _apply(VpnStatus st) {
+    final changed = !st.sameAs(vpn);
+    vpn = st;
+    if (st.gatewayPort > 0 && st.gatewayToken.isNotEmpty) {
+      if (gateway?.port != st.gatewayPort || gateway?.token != st.gatewayToken) {
+        gateway = Gateway(st.gatewayPort, st.gatewayToken);
+      }
+    }
+    if (changed) notifyListeners();
+  }
+}
