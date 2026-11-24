@@ -65,14 +65,18 @@ class AppController extends ChangeNotifier {
     final old = settings;
     final oldPayload = jsonEncode(old.toSyncPayload());
     final next = Settings(username: old.username, password: old.password)
-      ..syncState = old.syncState
+      ..copyDeviceLocalFrom(old)
       // Safety net: remember what this device had before it was changed
       // (only a real, different setup; never overwrite it with an empty one).
       ..backupPayload = old.complete && oldPayload != jsonEncode(payload) ? oldPayload : old.backupPayload
       ..applySyncPayload(payload);
     if (publish) {
       next.autoConnect = old.autoConnect; // keep the PC's own launch preference
+      next.pendingFavOps = [];
+    } else {
+      next.reconcilePendingFavOps(); // keep this device's unacknowledged star changes
     }
+    _profileRev++;
     settings = next;
     await (publish ? SettingsStore.save(next) : SettingsStore.saveQuietly(next));
     notifyListeners();
@@ -153,7 +157,7 @@ class AppController extends ChangeNotifier {
       if (pl.channels.isEmpty) return 'That playlist contained no channels.';
       playlist = pl;
       settings.apply(v);
-      carryOverFavorites(pl.channels, settings.favorites, settings.guideMaps);
+      _carryOverAll(pl.channels);
       await SettingsStore.save(settings);
     } catch (e) {
       return '$e';
@@ -166,29 +170,105 @@ class AppController extends ChangeNotifier {
 
   // ---- Favorites ----
 
-  /// PC: re-match favorites and guide pins to the loaded playlist (see
-  /// carryOverFavorites); the phone/TV gets the result from the PC.
+  /// PC: re-match favorites, assigned channels and guide pins to the loaded
+  /// playlist (see carryOverFavorites); the phone/TV gets the result from the PC.
   Future<void> _carryOver() async {
     final pl = playlist;
     if (pl == null || managedByPc) return;
-    if (carryOverFavorites(pl.channels, settings.favorites, settings.guideMaps)) {
+    if (_carryOverAll(pl.channels)) {
+      _profileRev++;
       notifyListeners();
       await SettingsStore.save(settings);
     }
   }
 
+  bool _carryOverAll(List<Channel> channels) {
+    var changed = false;
+    for (final (i, p) in settings.profiles.indexed) {
+      // Guide pins are shared by all profiles: carry them over once.
+      if (carryOverFavorites(channels, p.favorites, i == 0 ? settings.guideMaps : {})) changed = true;
+      if (p.restricted && carryOverFavorites(channels, p.allowedChannels, {})) changed = true;
+    }
+    return changed;
+  }
+
   bool isFavorite(Channel c) => settings.favorites.contains(c.favKey);
 
+  /// Stars or unstars a channel for the active profile. On a phone/TV the
+  /// change shows at once and is sent to the PC, which owns the settings.
   Future<void> toggleFavorite(Channel c) async {
-    if (managedByPc) return; // the PC owns favorites
     final k = c.favKey;
-    if (!settings.favorites.remove(k)) settings.favorites.add(k);
+    final add = !settings.favorites.remove(k);
+    if (add) settings.favorites.add(k);
     notifyListeners();
+    if (managedByPc) {
+      settings.pendingFavOps.add(FavOp(id: Profile.newId(), profile: settings.activeProfile.id, key: k, add: add));
+      await SettingsStore.saveQuietly(settings);
+      phoneSync?.pushNow();
+      return;
+    }
     await SettingsStore.save(settings);
   }
 
-  /// Pins (or with null, unpins) a favorite's guide to a channel in a guide
-  /// source, then reloads the guide.
+  /// PC: favorite changes made on devices (see FavOp).
+  Future<void> applyDeviceFavOps(List<FavOp> ops) async {
+    if (managedByPc || !settings.applyFavOps(ops)) return;
+    notifyListeners();
+    await SettingsStore.save(settings);
+    if (settings.guideFingerprint != _lastGuideFp) unawaited(loadEpg());
+  }
+
+  // ---- Profiles ----
+
+  /// Settings, guide pins and profiles can be changed only on the PC, and
+  /// only from an admin profile.
+  bool get canManage => !managedByPc && !settings.activeProfile.restricted;
+
+  /// Switches this device to another profile (PIN checks are the UI's job).
+  Future<void> switchProfile(String id) async {
+    if (settings.profileById(id) == null) return;
+    settings.activeProfileId = id;
+    _profileRev++;
+    notifyListeners();
+    await SettingsStore.saveQuietly(settings); // device-local, nothing to publish
+  }
+
+  /// PC admin: replaces the profile list (add / edit / delete).
+  Future<void> saveProfiles(List<Profile> profiles) async {
+    if (!canManage || profiles.isEmpty || !profiles.any((p) => !p.restricted)) return;
+    final before = settings.guideFingerprint;
+    // The editor doesn't touch favorites; keep the live ones (a device may
+    // have starred something while the editor was open).
+    for (final p in profiles) {
+      if (settings.profileById(p.id) case final cur?) p.favorites = cur.favorites;
+    }
+    settings.profiles = profiles;
+    _profileRev++;
+    notifyListeners();
+    await SettingsStore.save(settings);
+    if (settings.guideFingerprint != before) unawaited(loadEpg());
+  }
+
+  int _profileRev = 0;
+  (Playlist?, Settings, int, Playlist?)? _visibleCache;
+
+  /// The playlist as the active profile may see it: everything for admins,
+  /// only the assigned channels and groups for restricted profiles. All
+  /// channel lists, search, the guide and the player work from this.
+  Playlist? get visiblePlaylist {
+    final pl = playlist;
+    final c = _visibleCache;
+    if (c != null && identical(c.$1, pl) && identical(c.$2, settings) && c.$3 == _profileRev) return c.$4;
+    final access = settings.activeProfile.access;
+    final out = pl == null || access == null
+        ? pl
+        : Playlist([for (final ch in pl.channels) if (access.allows(ch)) ch], epgUrls: pl.epgUrls);
+    _visibleCache = (pl, settings, _profileRev, out);
+    return out;
+  }
+
+  /// Corrects a channel's guide by pinning it (or with null, back to
+  /// automatic matching) to a channel in a guide source, then reloads the guide.
   Future<void> setGuideMapping(Channel c, GuideMapping? m) async {
     if (managedByPc) return;
     if (m == null) {
@@ -214,7 +294,7 @@ class AppController extends ChangeNotifier {
 
   /// Favorite channels from the current playlist, in the order they were added.
   List<Channel> get favoriteChannels {
-    final pl = playlist;
+    final pl = visiblePlaylist;
     if (pl == null || settings.favorites.isEmpty) return const [];
     final byKey = <String, Channel>{};
     for (final c in pl.channels) {
@@ -223,6 +303,34 @@ class AppController extends ChangeNotifier {
     return [
       for (final k in settings.favorites)
         if (byKey[k] case final c?) c,
+    ];
+  }
+
+  /// PC admin: the channels restricted profiles can see, in playlist order.
+  /// With [profileId], only that profile's; otherwise every restricted
+  /// profile's combined. Lets the admin find (and fix the guide of) the
+  /// channels other viewers watch. Empty unless [canManage].
+  List<Channel> restrictedProfileChannels({String? profileId}) {
+    final pl = playlist;
+    if (pl == null || !canManage) return const [];
+    final c = _restrictedCache;
+    if (c == null || !identical(c.$1, pl) || !identical(c.$2, settings) || c.$3 != _profileRev) {
+      _restrictedCache = (pl, settings, _profileRev, {});
+    }
+    return _restrictedCache!.$4.putIfAbsent(profileId, () => _computeRestricted(pl, profileId));
+  }
+
+  (Playlist, Settings, int, Map<String?, List<Channel>>)? _restrictedCache;
+
+  List<Channel> _computeRestricted(Playlist pl, String? profileId) {
+    final access = [
+      for (final p in settings.profiles)
+        if (p.restricted && (profileId == null || p.id == profileId)) p.access!,
+    ];
+    if (access.isEmpty) return const [];
+    return [
+      for (final c in pl.channels)
+        if (access.any((a) => a.allows(c))) c,
     ];
   }
 
@@ -260,13 +368,17 @@ class AppController extends ChangeNotifier {
     }
     final pl = playlist;
     final urls = [...epgUrls];
-    // Guide channels the user picked for favorites. Their sources are fetched
-    // only for those pins ("map only"), never auto-matched to other channels.
+    // Guide channels the user picked by hand (any channel, see guideMaps).
+    // Sources used only for those pins are fetched "map only": the Go core
+    // scans them just for the pinned channels and never auto-matches them,
+    // which is what lets a huge search-only guide back a few corrections.
     final maps = <({String key, String url, String id})>[];
     final mapOnly = <String>[];
-    for (final c in favoriteChannels) {
+    _lastGuideFp = settings.guideFingerprint;
+    final mapped = <String>{};
+    for (final c in pl?.channels ?? const <Channel>[]) {
       final m = settings.guideMaps[c.favKey];
-      if (m == null || !Gateway.isRoutable(m.url)) continue;
+      if (m == null || !Gateway.isRoutable(m.url) || !mapped.add(c.epgKey)) continue;
       maps.add((key: c.epgKey, url: m.url, id: m.id));
       if (!urls.contains(m.url)) {
         urls.add(m.url);
@@ -312,6 +424,7 @@ class AppController extends ChangeNotifier {
   }
 
   bool _epgReloadPending = false;
+  String _lastGuideFp = '';
 
   Future<void> updateGuideSettings({required String epgUrl, required bool usePlaylistEpg, required bool showLogos}) async {
     settings

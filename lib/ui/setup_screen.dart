@@ -4,9 +4,9 @@ import '../core/app_controller.dart';
 import '../core/epg.dart';
 import '../core/settings_store.dart';
 import '../core/vpn_core.dart';
-import 'channels_screen.dart';
 import 'epg_url_list.dart';
 import 'playlist_source_fields.dart';
+import 'profile_picker_screen.dart';
 
 class SetupScreen extends StatefulWidget {
   /// [autoConnect] is true only for the screen shown at app launch; after a
@@ -39,7 +39,7 @@ class _SetupScreenState extends State<SetupScreen> {
     super.initState();
     _loadRegions();
     if (widget.autoConnect && app.settings.autoConnect && app.settings.complete) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _connect());
+      WidgetsBinding.instance.addPostFrameCallback((_) => _locked ? _connectSaved() : _connect());
     }
   }
 
@@ -63,14 +63,74 @@ class _SetupScreenState extends State<SetupScreen> {
       showLogos: _logos,
       epgUrl: _epgList.currentState?.value ?? app.settings.epgUrl,
       usePlaylistEpg: _usePlaylistEpg,
-      favorites: app.settings.favorites,
+      profiles: app.settings.profiles,
       guideMaps: app.settings.guideMaps,
-    )..apply(_source.currentState?.value ?? app.settings.sourceValue);
+    )
+      ..apply(_source.currentState?.value ?? app.settings.sourceValue)
+      ..copyDeviceLocalFrom(app.settings)
+      ..appliedFavOps = app.settings.appliedFavOps;
     final ok = await app.connectAndLoad(s);
     if (!mounted) return;
-    if (ok) {
-      Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => const ChannelsScreen()));
-    }
+    if (ok) openHome(context);
+  }
+
+  /// A restricted profile was used last: the settings stay hidden.
+  bool get _locked => app.settings.activeProfile.restricted;
+
+  Future<void> _connectSaved() async {
+    final ok = await app.connectAndLoad(app.settings);
+    if (mounted && ok) openHome(context);
+  }
+
+  /// Unlock the settings by switching to an admin profile (PIN if it has one).
+  Future<void> _unlock() async {
+    final admins = app.settings.profiles.where((p) => !p.restricted).toList();
+    final p = admins.length == 1
+        ? admins.first
+        : await showDialog<Profile>(
+            context: context,
+            builder: (ctx) => SimpleDialog(
+              title: const Text('Switch to an admin profile'),
+              children: [
+                for (final a in admins)
+                  SimpleDialogOption(
+                    onPressed: () => Navigator.pop(ctx, a),
+                    child: ListTile(leading: ProfileAvatar(profile: a), title: Text(a.name)),
+                  ),
+              ],
+            ),
+          );
+    if (p == null || !mounted || !await unlockProfile(context, p)) return;
+    await app.switchProfile(p.id);
+    if (mounted) setState(() {});
+  }
+
+  Widget _lockedView(BuildContext context) {
+    final theme = Theme.of(context);
+    return ListView(
+      padding: const EdgeInsets.all(24),
+      shrinkWrap: true,
+      children: [
+        Text('Private IPTV', style: theme.textTheme.headlineMedium),
+        const SizedBox(height: 4),
+        Text('Signed in as ${app.settings.activeProfile.name}. Settings can only be changed from an admin profile.'),
+        const SizedBox(height: 24),
+        if (app.error != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text(redactUrl(app.error!), style: TextStyle(color: theme.colorScheme.error)),
+          ),
+        FilledButton.icon(
+          onPressed: app.busy || !app.settings.complete ? null : _connectSaved,
+          icon: app.busy
+              ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
+              : const Icon(Icons.vpn_lock),
+          label: Text(app.busy ? (app.busyText ?? 'Working…') : 'Connect VPN & load channels'),
+        ),
+        const SizedBox(height: 12),
+        OutlinedButton.icon(onPressed: app.busy ? null : _unlock, icon: const Icon(Icons.lock_open), label: const Text('Switch to an admin profile')),
+      ],
+    );
   }
 
   @override
@@ -89,7 +149,7 @@ class _SetupScreenState extends State<SetupScreen> {
             constraints: const BoxConstraints(maxWidth: 520),
             child: ListenableBuilder(
               listenable: app,
-              builder: (context, _) => Form(
+              builder: (context, _) => _locked ? _lockedView(context) : Form(
                 key: _form,
                 child: ListView(
                   padding: const EdgeInsets.all(24),

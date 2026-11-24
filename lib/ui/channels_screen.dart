@@ -12,6 +12,7 @@ import '../core/m3u.dart';
 import 'favorite_button.dart';
 import 'guide_screen.dart';
 import 'player_screen.dart';
+import 'profile_picker_screen.dart';
 import 'settings_screen.dart';
 import 'setup_screen.dart';
 import 'sync_client_screen.dart';
@@ -20,6 +21,29 @@ import 'vpn_badge.dart';
 
 const _allGroups = '';
 const _favGroup = '\u0000favorites'; // can't clash with a real group name
+
+/// PC admin: every restricted profile's channels combined, or one profile's
+/// ('\u0000profile:<id>'). Helps find the channels other viewers watch, e.g.
+/// to fix their guide.
+const _profilesGroup = '\u0000profiles';
+const _profilePrefix = '\u0000profile:';
+
+/// Special entries of the group list (they all start with \u0000).
+bool _isSpecial(String g) => g.startsWith('\u0000');
+
+/// A special group entry: id, label, icon.
+typedef _Special = (String, String, IconData);
+
+List<_Special> _specialGroups(AppController app) {
+  final restricted = [for (final p in app.settings.profiles) if (p.restricted) p];
+  if (!app.canManage || restricted.isEmpty) return const [];
+  return [
+    if (restricted.length > 1)
+      (_profilesGroup, 'All profile channels (${app.restrictedProfileChannels().length})', Icons.groups),
+    for (final p in restricted)
+      ('$_profilePrefix${p.id}', 'Profile: ${p.name} (${app.restrictedProfileChannels(profileId: p.id).length})', Icons.person),
+  ];
+}
 
 class ChannelsScreen extends StatefulWidget {
   const ChannelsScreen({super.key});
@@ -34,7 +58,7 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
   Timer? _debounce;
   String _query = '';
   String _group = _allGroups;
-  late List<Channel> _visible = app.playlist?.channels ?? const [];
+  late List<Channel> _visible = app.visiblePlaylist?.channels ?? const [];
   Playlist? _filteredFrom;
   Timer? _minute; // keeps "now playing" current
 
@@ -72,12 +96,26 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
   }
 
   void _onApp() {
-    if (app.playlist != _filteredFrom || _group == _favGroup) _refilter();
+    if (app.settings.activeProfileMissing && mounted && (ModalRoute.of(context)?.isCurrent ?? false)) {
+      // This device's profile was deleted on the PC: ask again.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _switchProfile();
+      });
+      return;
+    }
+    final pl = app.visiblePlaylist;
+    if (pl != _filteredFrom && _group != _allGroups && !_isSpecial(_group) && !(pl?.groups.contains(_group) ?? false)) {
+      _group = _allGroups; // e.g. the profile lost access to this group
+    }
+    if (_isSpecial(_group) && _group != _favGroup && !_specialGroups(app).any((s) => s.$1 == _group)) {
+      _group = _allGroups; // switched to a restricted profile, or the profile was deleted
+    }
+    if (pl != _filteredFrom || _isSpecial(_group)) _refilter();
     if (mounted) setState(() {});
   }
 
   void _refilter() {
-    final pl = app.playlist;
+    final pl = app.visiblePlaylist;
     _filteredFrom = pl;
     if (pl == null) {
       _visible = const [];
@@ -85,9 +123,12 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
     }
     final q = _query.toLowerCase();
     final g = _group;
-    if (g == _favGroup) {
+    if (_isSpecial(g)) {
+      final from = g == _favGroup
+          ? app.favoriteChannels
+          : app.restrictedProfileChannels(profileId: g == _profilesGroup ? null : g.substring(_profilePrefix.length));
       _visible = [
-        for (final c in app.favoriteChannels)
+        for (final c in from)
           if (q.isEmpty || c.searchKey.contains(q)) c,
       ];
       return;
@@ -170,7 +211,7 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
             textInputAction: TextInputAction.search,
             onSubmitted: (_) => _focusResults(),
             decoration: InputDecoration(
-              hintText: 'Search ${app.playlist?.channels.length ?? 0} channels',
+              hintText: 'Search ${app.visiblePlaylist?.channels.length ?? 0} channels',
               prefixIcon: const Icon(Icons.search),
               border: InputBorder.none,
             ),
@@ -206,7 +247,8 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
       builder: (ctx) => AlertDialog(
         title: const Text('Managed by your PC'),
         content: const Column(mainAxisSize: MainAxisSize.min, children: [
-          Text('VPN, playlist, guides and favorites are set in the app on your PC; changes there appear here automatically.'),
+          Text('VPN, playlist, guides and profiles are set in the app on your PC; changes there appear here automatically. '
+              'Stars you add here are saved on the PC too.'),
           SizedBox(height: 16),
           PhoneSyncStatus(),
         ]),
@@ -215,17 +257,31 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
     );
   }
 
+  /// Restricted profiles on the PC don't get the settings.
+  bool get _showSettings => app.managedByPc || app.canManage;
+
+  void _switchProfile() =>
+      Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => const ProfilePickerScreen()));
+
+  Widget _profileButton() => IconButton(
+        tooltip: 'Switch profile (${app.settings.activeProfile.name})',
+        icon: ProfileAvatar(profile: app.settings.activeProfile, radius: 13),
+        onPressed: _switchProfile,
+      );
+
   PreferredSizeWidget _wideAppBar(List<String> groups, bool wide) => AppBar(
         title: _searchField(),
         actions: [
           _favToggle(),
           if (!wide && groups.isNotEmpty) _groupsButton(groups),
           _guideButton(),
-          IconButton(
-            tooltip: app.managedByPc ? 'Sync with PC' : 'Settings',
-            icon: Icon(app.managedByPc ? Icons.sync : Icons.settings),
-            onPressed: _openSettingsOrSync,
-          ),
+          if (app.settings.needsProfilePick) _profileButton(),
+          if (_showSettings)
+            IconButton(
+              tooltip: app.managedByPc ? 'Sync with PC' : 'Settings',
+              icon: Icon(app.managedByPc ? Icons.sync : Icons.settings),
+              onPressed: _openSettingsOrSync,
+            ),
           IconButton(
               tooltip: 'Reload playlist', icon: const Icon(Icons.refresh), onPressed: app.vpnUp && !app.busy ? app.reloadPlaylist : null),
           const Padding(padding: EdgeInsets.symmetric(horizontal: 8), child: VpnBadge()),
@@ -246,6 +302,8 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
               switch (v) {
                 case 'settings':
                   _openSettingsOrSync();
+                case 'profile':
+                  _switchProfile();
                 case 'reload':
                   app.reloadPlaylist();
                 case 'disconnect':
@@ -253,7 +311,16 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
               }
             },
             itemBuilder: (_) => [
-              PopupMenuItem(
+              if (app.settings.needsProfilePick)
+                PopupMenuItem(
+                  value: 'profile',
+                  child: ListTile(
+                    leading: ProfileAvatar(profile: app.settings.activeProfile, radius: 12),
+                    title: Text('Switch profile (${app.settings.activeProfile.name})'),
+                  ),
+                ),
+              if (_showSettings)
+                PopupMenuItem(
                 value: 'settings',
                 child: ListTile(
                   leading: Icon(app.managedByPc ? Icons.sync : Icons.settings),
@@ -287,7 +354,7 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
     final width = MediaQuery.sizeOf(context).width;
     final wide = width >= 900;
     final compact = width < 700;
-    final groups = app.playlist?.groups ?? const <String>[];
+    final groups = app.visiblePlaylist?.groups ?? const <String>[];
     return PopScope(
       // Android: Back never closes the app from here (see _onBack).
       canPop: !Platform.isAndroid,
@@ -313,7 +380,13 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
                   if (wide)
                     SizedBox(
                       width: 260,
-                      child: _GroupList(groups: groups, selected: _group, onSelect: _setGroup, favCount: app.settings.favorites.length),
+                      child: _GroupList(
+                        groups: groups,
+                        specials: _specialGroups(app),
+                        selected: _group,
+                        onSelect: _setGroup,
+                        favCount: app.favoriteChannels.length,
+                      ),
                     ),
                   if (wide) const VerticalDivider(width: 1),
                   Expanded(child: _channelList()),
@@ -384,8 +457,9 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
       showDragHandle: true,
       builder: (ctx) => _GroupList(
         groups: groups,
+        specials: _specialGroups(app),
         selected: _group,
-        favCount: app.settings.favorites.length,
+        favCount: app.favoriteChannels.length,
         onSelect: (g) {
           Navigator.pop(ctx);
           _setGroup(g);
@@ -396,8 +470,15 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
 }
 
 class _GroupList extends StatelessWidget {
-  const _GroupList({required this.groups, required this.selected, required this.onSelect, required this.favCount});
+  const _GroupList({
+    required this.groups,
+    required this.selected,
+    required this.onSelect,
+    required this.favCount,
+    this.specials = const [],
+  });
   final List<String> groups;
+  final List<_Special> specials;
   final String selected;
   final ValueChanged<String> onSelect;
   final int favCount;
@@ -405,16 +486,21 @@ class _GroupList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListView.builder(
-      itemCount: groups.length + 2,
+      itemCount: groups.length + 2 + specials.length,
       itemExtent: 44,
       itemBuilder: (context, i) {
-        final g = switch (i) { 0 => _allGroups, 1 => _favGroup, _ => groups[i - 2] };
+        final sp = i >= 2 && i < 2 + specials.length ? specials[i - 2] : null;
+        final g = switch (i) { 0 => _allGroups, 1 => _favGroup, _ => sp?.$1 ?? groups[i - 2 - specials.length] };
         return ListTile(
           dense: true,
           selected: g == selected,
-          leading: i == 1 ? const Icon(Icons.star, color: Colors.amber, size: 20) : null,
+          leading: i == 1
+              ? const Icon(Icons.star, color: Colors.amber, size: 20)
+              : sp != null
+                  ? Icon(sp.$3, size: 20)
+                  : null,
           title: Text(
-            switch (i) { 0 => 'All channels', 1 => 'Favorites ($favCount)', _ => g },
+            switch (i) { 0 => 'All channels', 1 => 'Favorites ($favCount)', _ => sp?.$2 ?? g },
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),

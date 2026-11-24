@@ -4,6 +4,19 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Private IPTV: an IPTV player for Windows (portable 64-bit exe) and Android (phones and Android TV). It's a personal app for one user. **All streaming goes through an in-process PIA WireGuard tunnel; if the tunnel isn't verified up, nothing plays (fail-closed).** README.md explains the five enforcement layers. Don't add any code path that fetches playlist, logo, guide or stream data over the host network.
 
+## Before starting any feature: back up the real settings
+
+The user's real setup (PIA login, playlist, profiles, favorites, guide pins, sync key) lives in `%APPDATA%\PrivateIPTV\settings.bin` plus `settings.bin.bak`. Once, a test overwrote both and wiped it. **Before changing any code for a feature or fix, copy both files into a new timestamped folder**, and say where they went:
+
+```powershell
+$d = "$env:USERPROFILE\PrivateIPTV-backups\$(Get-Date -Format yyyyMMdd-HHmmss)"; New-Item -ItemType Directory -Force $d | Out-Null; Copy-Item "$env:APPDATA\PrivateIPTV\settings.bin*" $d; Get-ChildItem $d
+```
+
+- Use a new folder every time and never overwrite or delete earlier backups. The files stay DPAPI-encrypted for this Windows user, so don't decrypt them or print their contents.
+- To restore: stop `private_iptv`, copy `settings.bin` (and `settings.bin.bak`) from the chosen backup folder back to `%APPDATA%\PrivateIPTV\`, then start the app again. Do this only when the user asks.
+- This covers the PC only. The phone and TV keep their own copy in the Android Keystore, and the PC can get it back with "Restore from device".
+- Tests never use the real file: set `debugSecureBlobPath` to a temp file (`SecureBlob` throws under `flutter test` without it).
+
 ## Commands
 
 New shells may not have Flutter on PATH. Prefix with:
@@ -32,6 +45,7 @@ New shells may not have Flutter on PATH. Prefix with:
 **Dart core (`lib/core`)**
 - `app_controller.dart`: the `AppController.instance` singleton (a ChangeNotifier) that owns settings, VPN state, playlist, EPG, favorites and sync. Playlists load through `Xtream` (`xtream.dart`, via `player_api.php`) in provider-login mode or when a `get.php` link is detected; otherwise the M3U is downloaded through the gateway (`m3u.dart`).
 - `settings_store.dart`: the `Settings` model and its persistence through `secure_blob.dart` (DPAPI file `%APPDATA%\PrivateIPTV\settings.bin` on Windows, Android Keystore on Android). Windows saves are serialized, retried, fall back to writing in place, keep a `.bak` copy and are verified by reading back. Failures appear in `SettingsStore.saveError` / `SaveErrorBanner`; never swallow save errors (a silent rename failure once lost the user's settings). Tests must set `debugSecureBlobPath`, never touch the real file.
+- Profiles (`profiles.dart`): `Settings.profiles` always holds at least one admin. Admin profiles see every channel and can manage settings (`AppController.canManage`, PC only); restricted profiles see only their `allowedGroups`/`allowedChannels`. Every UI list comes from `AppController.visiblePlaylist`, never `playlist` directly. Each profile has its own favorites (`Settings.favorites` is the active profile's). `activeProfileId` is device-local, never synced. Phones/TVs star channels through `FavOp`s queued in `pendingFavOps`, sent in the sealed snapshot (`PhoneSyncClient.pushNow`), applied once by the PC and acknowledged via `fav_ops_applied`. Guide pins stay shared across profiles.
 - Favorites and guide pins are keyed by `Channel.favKey` (name + tvg-id, deliberately not the URL, because URLs contain the IPTV password). `favorites_carry_over.dart` re-matches them by name when a new playlist loads.
 
 **PC ↔ Android sync (`native/syncsvc`, `lib/core/sync_controller.dart`)**

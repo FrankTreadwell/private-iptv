@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../core/app_controller.dart';
 import '../core/device.dart';
-import 'channels_screen.dart';
+import 'profile_picker_screen.dart';
 import 'sync_ui.dart';
 import 'vpn_badge.dart';
 
@@ -50,7 +50,7 @@ class _SyncClientScreenState extends State<SyncClientScreen> {
     final ok = await app.connectAndLoad(app.settings);
     if (!mounted) return;
     if (ok) {
-      Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => const ChannelsScreen()));
+      openHome(context);
     } else {
       setState(() {});
     }

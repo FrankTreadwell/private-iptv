@@ -2,7 +2,10 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import 'profiles.dart';
 import 'secure_blob.dart';
+
+export 'profiles.dart';
 
 /// How the channel list is obtained.
 enum PlaylistSource {
@@ -35,12 +38,13 @@ class Settings {
     this.epgUrl = '',
     this.usePlaylistEpg = true,
     List<String>? favorites,
+    List<Profile>? profiles,
     Map<String, GuideMapping>? guideMaps,
     this.source = PlaylistSource.m3u,
     this.iptvServer = '',
     this.iptvUser = '',
     this.iptvPass = '',
-  })  : favorites = favorites ?? [],
+  })  : profiles = profiles != null && profiles.isNotEmpty ? profiles : [Profile.main(favorites: favorites)],
         guideMaps = guideMaps ?? {};
 
   /// PIA credentials.
@@ -55,8 +59,67 @@ class Settings {
   /// provider's xmltv.php in login mode).
   bool usePlaylistEpg;
 
-  /// Favorite channels, in the order they were added (see Channel.favKey).
-  List<String> favorites;
+  /// Viewers (at least one, at least one admin). See profiles.dart.
+  List<Profile> profiles;
+
+  /// Device-local: the profile in use on this device. Never synced.
+  String activeProfileId = '';
+
+  /// The profile in use. If the chosen one was deleted, falls back to the
+  /// most limited profile until the app has asked who is watching (see
+  /// activeProfileMissing), never quietly to an admin.
+  Profile get activeProfile =>
+      profileById(activeProfileId) ??
+      (activeProfileId.isEmpty ? profiles.first : profiles.where((p) => p.restricted).firstOrNull ?? profiles.first);
+
+  /// This device's profile was removed on the PC.
+  bool get activeProfileMissing => activeProfileId.isNotEmpty && profileById(activeProfileId) == null;
+
+  Profile? profileById(String id) => profiles.where((p) => p.id == id).firstOrNull;
+
+  /// The UI asks who is watching when there is a choice to make (or a PIN
+  /// to enter).
+  bool get needsProfilePick => profiles.length > 1 || profiles.any((p) => p.hasPin);
+
+  /// Favorite channels of the active profile, in the order they were added
+  /// (see Channel.favKey).
+  List<String> get favorites => activeProfile.favorites;
+  set favorites(List<String> v) => activeProfile.favorites = v;
+
+  /// Every profile's favorites (guide pins are fetched for all of them).
+  Set<String> get allFavorites => {for (final p in profiles) ...p.favorites};
+
+  /// PC: ids of favorite changes from devices already applied (newest last).
+  /// Sent back so devices can drop them from their queue.
+  List<String> appliedFavOps = [];
+
+  /// Phone/TV, device-local: favorite changes not yet acknowledged by the PC.
+  List<FavOp> pendingFavOps = [];
+
+  static const _maxAppliedOps = 200;
+
+  /// PC: applies favorite changes sent by a device. Returns true if
+  /// anything changed (ops seen before are ignored).
+  bool applyFavOps(List<FavOp> ops) {
+    var changed = false;
+    for (final op in ops) {
+      if (appliedFavOps.contains(op.id)) continue;
+      op.applyTo(profiles);
+      appliedFavOps.add(op.id);
+      changed = true; // even a no-op must be acknowledged
+    }
+    if (appliedFavOps.length > _maxAppliedOps) appliedFavOps = appliedFavOps.sublist(appliedFavOps.length - _maxAppliedOps);
+    return changed;
+  }
+
+  /// Phone/TV: after a payload from the PC, forget the changes it has
+  /// applied and replay the rest on top, so they don't flicker away.
+  void reconcilePendingFavOps() {
+    pendingFavOps.removeWhere((op) => appliedFavOps.contains(op.id) || profileById(op.profile) == null);
+    for (final op in pendingFavOps) {
+      op.applyTo(profiles);
+    }
+  }
 
   /// Guide channel chosen by the user for a favorite, keyed by Channel.favKey.
   Map<String, GuideMapping> guideMaps;
@@ -117,9 +180,16 @@ class Settings {
   /// payload JSON). A safety net; also offered to the PC for restoring.
   String backupPayload = '';
 
+  /// Copies what belongs to this device only (never part of the payload).
+  void copyDeviceLocalFrom(Settings o) {
+    syncState = o.syncState;
+    activeProfileId = o.activeProfileId;
+    pendingFavOps = o.pendingFavOps;
+  }
+
   /// What the PC sends to the phone: everything the user configures.
   Map<String, Object?> toSyncPayload() => {
-        'v': 1,
+        'v': 2,
         'pia_user': username,
         'pia_pass': password,
         'region': region,
@@ -131,7 +201,10 @@ class Settings {
         'epg_url': epgUrl,
         'use_playlist_epg': usePlaylistEpg,
         'show_logos': showLogos,
-        'favorites': favorites,
+        // Older app versions only know one favorites list.
+        'favorites': profiles.firstWhere((p) => !p.restricted, orElse: () => profiles.first).favorites,
+        'profiles': [for (final p in profiles) p.toJson()],
+        'fav_ops_applied': appliedFavOps,
         'guide_maps': guideMaps.map((k, v) => MapEntry(k, v.toJson())),
       };
 
@@ -152,7 +225,8 @@ class Settings {
     epgUrl = p['epg_url'] as String? ?? '';
     usePlaylistEpg = p['use_playlist_epg'] as bool? ?? true;
     showLogos = p['show_logos'] as bool? ?? true;
-    favorites = (p['favorites'] as List?)?.whereType<String>().toList() ?? [];
+    profiles = Profile.decodeAll(p['profiles'], legacyFavorites: (p['favorites'] as List?)?.whereType<String>().toList());
+    appliedFavOps = (p['fav_ops_applied'] as List?)?.whereType<String>().toList() ?? [];
     guideMaps = GuideMapping.decodeAll(p['guide_maps']);
     remember = true; // the phone keeps the last settings so it works while the PC is off
     autoConnect = true;
@@ -161,7 +235,7 @@ class Settings {
   /// Fingerprints of the parts whose change needs different reactions.
   String get vpnFingerprint => jsonEncode([username, password, region]);
   String get playlistFingerprint => jsonEncode([source.name, playlistUrl, iptvServer, iptvUser, iptvPass]);
-  String get guideFingerprint => jsonEncode([epgUrl, usePlaylistEpg, favorites, guideMaps.map((k, v) => MapEntry(k, v.toJson()))]);
+  String get guideFingerprint => jsonEncode([epgUrl, usePlaylistEpg, allFavorites.toList()..sort(), guideMaps.map((k, v) => MapEntry(k, v.toJson()))]);
 }
 
 class SettingsStore {
@@ -180,7 +254,7 @@ class SettingsStore {
         showLogos: m['show_logos'] as bool? ?? true,
         epgUrl: m['epg_url'] as String? ?? '',
         usePlaylistEpg: m['use_playlist_epg'] as bool? ?? true,
-        favorites: (m['favorites'] as List?)?.whereType<String>().toList(),
+        profiles: Profile.decodeAll(m['profiles'], legacyFavorites: (m['favorites'] as List?)?.whereType<String>().toList()),
         guideMaps: GuideMapping.decodeAll(m['guide_maps']),
         source: m['source'] == 'login' ? PlaylistSource.login : PlaylistSource.m3u,
         iptvServer: m['iptv_server'] as String? ?? '',
@@ -188,7 +262,10 @@ class SettingsStore {
         iptvPass: m['iptv_pass'] as String? ?? '',
       )
         ..syncState = m['sync_state'] as String? ?? ''
-        ..backupPayload = m['backup_payload'] as String? ?? '';
+        ..backupPayload = m['backup_payload'] as String? ?? ''
+        ..activeProfileId = m['active_profile'] as String? ?? ''
+        ..appliedFavOps = (m['fav_ops_applied'] as List?)?.whereType<String>().toList() ?? []
+        ..pendingFavOps = FavOp.decodeAll(m['pending_fav_ops']);
     } catch (_) {
       return Settings();
     }
@@ -235,7 +312,11 @@ class SettingsStore {
       'show_logos': s.showLogos,
       'epg_url': s.epgUrl,
       'use_playlist_epg': s.usePlaylistEpg,
-      'favorites': s.favorites,
+      'profiles': [for (final p in s.profiles) p.toJson()],
+      'favorites': s.profiles.firstWhere((p) => !p.restricted, orElse: () => s.profiles.first).favorites, // older versions
+      'active_profile': s.activeProfileId,
+      if (s.appliedFavOps.isNotEmpty) 'fav_ops_applied': s.appliedFavOps,
+      if (s.pendingFavOps.isNotEmpty) 'pending_fav_ops': [for (final op in s.pendingFavOps) op.toJson()],
       'guide_maps': s.guideMaps.map((k, v) => MapEntry(k, v.toJson())),
       if (s.remember) 'pia_user': s.username,
       if (s.remember) 'pia_pass': s.password,

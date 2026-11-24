@@ -363,7 +363,13 @@ func LoadEPG(ctx context.Context, req EpgRequest) (string, error) {
 			continue
 		}
 		res := EpgSourceResult{URL: u}
-		ch, pr, err := fetchAndParse(ctx, t, u, b)
+		var ch, pr int
+		var err error
+		if b.mapOnly[u] {
+			ch, pr, err = loadPinnedSource(ctx, t, u, b) // fast scan + cache (epg_pinned.go)
+		} else {
+			ch, pr, err = fetchAndParse(ctx, t, u, b)
+		}
 		res.Channels, res.Programmes = ch, pr
 		if err != nil {
 			res.Error = err.Error()

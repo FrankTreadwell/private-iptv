@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../core/app_controller.dart';
@@ -10,8 +12,9 @@ import '../core/vpn_core.dart';
 /// Guide sources the finder can search: the user's own first, then the
 /// public ones. Channel lists are cached for the app session.
 class _Source {
-  const _Source(this.label, this.url, this.note);
+  const _Source(this.label, this.url, this.note, {this.searchOnly = false});
   final String label, url, note;
+  final bool searchOnly;
 }
 
 final _channelCache = <String, Future<List<GuideChannel>>>{};
@@ -27,7 +30,7 @@ Future<List<GuideChannel>> _channelsOf(String url) {
 
 List<_Source> _sources(AppController app) => [
       for (final u in app.epgUrls) _Source('Your guide', u, redactUrl(u)),
-      for (final g in publicGuides) _Source(g.label, g.url, g.note),
+      for (final g in publicGuides) _Source(g.label, g.url, g.note, searchOnly: g.searchOnly),
     ];
 
 /// Finds guide data for favorite channels that have none: automatically
@@ -59,6 +62,7 @@ class _FavoritesGuideScreenState extends State<FavoritesGuideScreen> {
     final found = <Channel, GuideMapping>{};
     final failed = <String>[];
     for (final g in publicGuides) {
+      if (g.searchOnly) continue; // only for correcting one channel by hand
       final todo = missing.where((c) => !found.containsKey(c)).toList();
       if (todo.isEmpty) break;
       setState(() => _autoStatus = 'Searching ${g.label}… (${found.length} found so far)');
@@ -104,7 +108,8 @@ class _FavoritesGuideScreenState extends State<FavoritesGuideScreen> {
                 child: Text(
                   'For favorites your provider has no guide for, the app can look the channel up in free public '
                   'guides (Pluto TV, Samsung TV Plus, Plex, PBS, US networks and local stations). '
-                  'They are downloaded through the VPN and used only for these channels.',
+                  'They are downloaded through the VPN and used only for these channels. '
+                  'To fix the guide of any channel, long-press or right-click its name in the TV guide.',
                   style: theme.textTheme.bodyMedium,
                 ),
               ),
@@ -147,31 +152,61 @@ class _FavoritesGuideScreenState extends State<FavoritesGuideScreen> {
       title: Text(c.name, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: Text(subtitle, maxLines: 2, overflow: TextOverflow.ellipsis),
       trailing: const Icon(Icons.search),
-      onTap: app.vpnUp ? () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => _PickGuideChannel(channel: c))) : null,
+      onTap: app.vpnUp ? () => openGuideCorrection(context, c) : null,
     );
   }
 }
 
-/// Pick the guide channel for one favorite from any source.
-class _PickGuideChannel extends StatefulWidget {
-  const _PickGuideChannel({required this.channel});
+/// Opens the guide correction for [c] (PC admin only).
+void openGuideCorrection(BuildContext context, Channel c) {
+  if (!AppController.instance.canManage) return;
+  Navigator.of(context).push(MaterialPageRoute(builder: (_) => GuideCorrectionScreen(channel: c)));
+}
+
+/// Corrects the guide of one channel (favorite or not): shows what the guide
+/// has for it now and lets the user pick the right channel from any source,
+/// including the huge search-only one, or go back to automatic matching.
+class GuideCorrectionScreen extends StatefulWidget {
+  const GuideCorrectionScreen({super.key, required this.channel});
   final Channel channel;
 
   @override
-  State<_PickGuideChannel> createState() => _PickGuideChannelState();
+  State<GuideCorrectionScreen> createState() => _GuideCorrectionScreenState();
 }
 
-class _PickGuideChannelState extends State<_PickGuideChannel> {
+class _GuideCorrectionScreenState extends State<GuideCorrectionScreen> {
   final app = AppController.instance;
   late final List<_Source> _all = _sources(app);
   late _Source _src = _initialSource();
   late final _query = TextEditingController();
   Future<List<GuideChannel>>? _load;
+  Timer? _debounce;
+  String _appliedQuery = '';
+  (List<GuideChannel>, String, List<(GuideChannel, double)>)? _ranked;
 
+  /// The pinned source, else the all-countries one (the widest search).
   _Source _initialSource() {
     final pin = app.settings.guideMaps[widget.channel.favKey];
     return _all.firstWhere((s) => s.url == pin?.url,
-        orElse: () => _all.firstWhere((s) => s.label != 'Your guide', orElse: () => _all.first));
+        orElse: () => _all.firstWhere((s) => s.searchOnly,
+            orElse: () => _all.firstWhere((s) => s.label != 'Your guide', orElse: () => _all.first)));
+  }
+
+  /// Ranking 28,000 channels is too slow for every rebuild: cache it per
+  /// (channel list, query).
+  List<(GuideChannel, double)> _rank(List<GuideChannel> chans) {
+    final r = _ranked;
+    if (r != null && identical(r.$1, chans) && r.$2 == _appliedQuery) return r.$3;
+    final out = rankGuideChannels(widget.channel.name, chans, query: _appliedQuery);
+    _ranked = (chans, _appliedQuery, out);
+    return out;
+  }
+
+  void _onQuery(String q) {
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 250), () {
+      if (mounted) setState(() => _appliedQuery = q);
+    });
   }
 
   @override
@@ -182,6 +217,7 @@ class _PickGuideChannelState extends State<_PickGuideChannel> {
 
   @override
   void dispose() {
+    _debounce?.cancel();
     _query.dispose();
     super.dispose();
   }
@@ -194,13 +230,55 @@ class _PickGuideChannelState extends State<_PickGuideChannel> {
   Future<void> _pick(GuideChannel g) async {
     final label = _src.label == 'Your guide' ? 'your guide' : _src.label;
     final nav = Navigator.of(context);
-    await app.setGuideMapping(widget.channel, GuideMapping(url: _src.url, id: g.id, name: '${g.label} · $label'));
+    final messenger = ScaffoldMessenger.of(context);
+    final big = _src.searchOnly && !app.epgUrls.contains(_src.url);
+    final name = cleanChannelName(widget.channel.name);
+    // setGuideMapping waits for the guide reload; don't keep the user here.
+    final done = app.setGuideMapping(widget.channel, GuideMapping(url: _src.url, id: g.id, name: '${g.label} · $label'));
     nav.pop();
+    messenger.showSnackBar(SnackBar(
+      content: Text(big
+          ? 'Guide for $name set to ${g.label}. Reading it from the big guide can take a minute or two the first time.'
+          : 'Guide for $name set to ${g.label}.'),
+    ));
+    await done;
+  }
+
+  /// What the loaded guide currently shows for this channel.
+  Widget _current(ThemeData theme) {
+    final pin = app.settings.guideMaps[widget.channel.favKey];
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final (cur, next) = app.epg?.nowNext(widget.channel, now) ?? (null, null);
+    final shows = [
+      if (cur != null) 'Now: ${cur.title.isEmpty ? '(untitled)' : cur.title}',
+      if (next != null) 'Next: ${next.title.isEmpty ? '(untitled)' : next.title} ${hhmm(next.startTime)}',
+    ].join('  ·  ');
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(pin != null ? 'Guide pinned to ${pin.name}' : 'Guide matched automatically', style: theme.textTheme.titleSmall),
+          Text(
+            app.epgLoading
+                ? 'Loading guide…'
+                : shows.isEmpty
+                    ? 'No guide data for this channel right now.'
+                    : shows,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
+          const SizedBox(height: 4),
+          Text('Wrong or missing? Pick the right channel below.', style: theme.textTheme.bodySmall),
+        ],
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final pin = app.settings.guideMaps[widget.channel.favKey];
+    final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(
         title: Text(cleanChannelName(widget.channel.name), overflow: TextOverflow.ellipsis),
@@ -213,12 +291,13 @@ class _PickGuideChannelState extends State<_PickGuideChannel> {
                 nav.pop();
               },
               icon: const Icon(Icons.link_off),
-              label: const Text('Unpin'),
+              label: const Text('Use automatic'),
             ),
         ],
       ),
       body: Column(
         children: [
+          ListenableBuilder(listenable: app, builder: (context, _) => _current(theme)),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
             child: DropdownButtonFormField<_Source>(
@@ -235,7 +314,7 @@ class _PickGuideChannelState extends State<_PickGuideChannel> {
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
             child: TextField(
               controller: _query,
-              onChanged: (_) => setState(() {}),
+              onChanged: _onQuery,
               decoration: const InputDecoration(
                 prefixIcon: Icon(Icons.search),
                 hintText: 'Search this guide (leave empty for best matches)',
@@ -248,17 +327,21 @@ class _PickGuideChannelState extends State<_PickGuideChannel> {
               future: _load,
               builder: (context, snap) {
                 if (snap.connectionState != ConnectionState.done) {
-                  return const Center(child: Text('Downloading channel list through the VPN…'));
+                  return Center(
+                    child: Text(_src.searchOnly
+                        ? 'Downloading the channel list through the VPN (a few MB of the ~200 MB file)…'
+                        : 'Downloading channel list through the VPN…'),
+                  );
                 }
                 if (snap.hasError) {
                   return Center(child: Text('Could not load this guide: ${snap.error}', textAlign: TextAlign.center));
                 }
-                final ranked = rankGuideChannels(widget.channel.name, snap.data!, query: _query.text);
+                final ranked = _rank(snap.data!);
                 if (ranked.isEmpty) {
                   return Center(
-                    child: Text(_query.text.isEmpty
+                    child: Text(_appliedQuery.isEmpty
                         ? 'No similar channels in ${_src.label}. Try another source or search by name.'
-                        : 'Nothing matches "${_query.text}".'),
+                        : 'Nothing matches "$_appliedQuery".'),
                   );
                 }
                 return ListView.builder(

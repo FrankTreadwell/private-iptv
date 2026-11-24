@@ -5,6 +5,7 @@ import '../core/epg.dart';
 import 'epg_url_list.dart';
 import 'favorites_guide_screen.dart';
 import 'playlist_source_fields.dart';
+import 'profiles_screen.dart';
 import 'sync_ui.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -93,6 +94,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
             padding: const EdgeInsets.all(16),
             children: [
               const SaveErrorBanner(),
+              Text('Profiles', style: theme.textTheme.titleLarge),
+              const SizedBox(height: 4),
+              Text('${app.settings.profiles.length} profile${app.settings.profiles.length == 1 ? '' : 's'}: '
+                  '${app.settings.profiles.map((p) => p.restricted ? '${p.name} (restricted)' : p.name).join(', ')}'),
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ProfilesScreen())),
+                  icon: const Icon(Icons.people),
+                  label: const Text('Manage profiles'),
+                ),
+              ),
+              const Divider(height: 40),
               const PcSyncSection(),
               _playlistSection(theme),
               Form(

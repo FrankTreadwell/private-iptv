@@ -137,6 +137,17 @@ class _GuideScreenState extends State<GuideScreen> {
               icon: const Icon(Icons.play_arrow),
               label: Text(app.vpnUp ? 'Watch ${list[i].name}' : 'VPN down — playback blocked'),
             ),
+            if (app.canManage) ...[
+              const SizedBox(height: 8),
+              TextButton.icon(
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  openGuideCorrection(context, list[i]);
+                },
+                icon: const Icon(Icons.edit_calendar),
+                label: const Text('Wrong guide? Fix it for this channel'),
+              ),
+            ],
           ],
         ),
       ),
@@ -174,7 +185,7 @@ class _GuideScreenState extends State<GuideScreen> {
             icon: Icon(_onlyWithGuide ? Icons.filter_alt : Icons.filter_alt_outlined),
             onPressed: () => setState(() => _onlyWithGuide = !_onlyWithGuide),
           ),
-          if (!app.managedByPc)
+          if (app.canManage)
             IconButton(
               tooltip: 'Find guide for favorites',
               icon: const Icon(Icons.manage_search),
@@ -185,7 +196,7 @@ class _GuideScreenState extends State<GuideScreen> {
             icon: const Icon(Icons.refresh),
             onPressed: app.epgLoading || !app.vpnUp ? null : app.loadEpg,
           ),
-          if (!app.managedByPc)
+          if (app.canManage)
             IconButton(
               tooltip: 'Guide settings',
               icon: const Icon(Icons.settings),
@@ -234,6 +245,9 @@ class _GuideScreenState extends State<GuideScreen> {
                               if (f) _focusRow = i;
                             },
                             onTap: () => _play(list, i),
+                            // PC: long-press or right-click a channel name to fix its guide.
+                            onLongPress: app.canManage ? () => openGuideCorrection(context, list[i]) : null,
+                            onSecondaryTap: app.canManage ? () => openGuideCorrection(context, list[i]) : null,
                             child: Container(
                               padding: const EdgeInsets.symmetric(horizontal: 10),
                               alignment: Alignment.centerLeft,
@@ -369,7 +383,7 @@ class _GuideScreenState extends State<GuideScreen> {
             const Icon(Icons.calendar_view_day, size: 48),
             const SizedBox(height: 12),
             Text(msg, textAlign: TextAlign.center),
-            if (!app.managedByPc) ...[
+            if (app.canManage) ...[
               const SizedBox(height: 16),
               FilledButton.icon(
                 onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsScreen())),

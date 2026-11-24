@@ -45,4 +45,21 @@ void main() {
     ]);
     expect(req['mapOnly'], ['http://pub']);
   });
+
+  test('the all-countries guide is offered for search only', () {
+    expect(publicGuides.where((g) => g.searchOnly).map((g) => g.url), [allSourcesGuide.url]);
+    expect(allSourcesGuide.url, contains('ALL_SOURCES'));
+  });
+
+  test('ranking a ~28,000 channel guide stays fast', () {
+    final guide = [
+      for (var i = 0; i < 28000; i++) GuideChannel('Chan$i.xx', ['Some Channel $i HD']),
+      const GuideChannel('CNN.us', ['CNN']),
+    ];
+    final sw = Stopwatch()..start();
+    final r = rankGuideChannels('US: CNN HD', guide);
+    expect(r.first.$1.id, 'CNN.us');
+    expect(rankGuideChannels('US: CNN HD', guide, query: 'cnn').single.$1.id, 'CNN.us');
+    expect(sw.elapsedMilliseconds, lessThan(2000));
+  });
 }

@@ -4,7 +4,8 @@ import '../core/app_controller.dart';
 import '../core/m3u.dart';
 
 /// Star toggle for a channel; used in the channel list and the player.
-/// Rebuilds itself when favorites change.
+/// Rebuilds itself when favorites change. Favorites belong to the active
+/// profile; on a phone/TV the change is sent to the PC.
 class FavoriteButton extends StatelessWidget {
   const FavoriteButton({super.key, required this.channel, this.color});
   final Channel channel;
@@ -19,10 +20,6 @@ class FavoriteButton extends StatelessWidget {
       listenable: app,
       builder: (context, _) {
         final fav = app.isFavorite(channel);
-        if (app.managedByPc) {
-          // Phone: favorites are managed on the PC; just show the star.
-          return fav ? const Padding(padding: EdgeInsets.all(8), child: Icon(Icons.star, color: Colors.amber)) : const SizedBox.shrink();
-        }
         return IconButton(
           tooltip: fav ? 'Remove from favorites' : 'Add to favorites',
           icon: Icon(fav ? Icons.star : Icons.star_border, color: fav ? Colors.amber : color),

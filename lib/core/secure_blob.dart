@@ -52,7 +52,16 @@ class _WindowsDpapi implements SecureBlob {
   late final _unprotect = _crypt32.lookupFunction<_CryptUnC, _CryptUnD>('CryptUnprotectData');
   late final _localFree = _kernel32.lookupFunction<_LocalFreeC, _LocalFreeC>('LocalFree');
 
-  File get _file => File(debugSecureBlobPath ?? '${Platform.environment['APPDATA']}\\PrivateIPTV\\settings.bin');
+  File get _file {
+    final p = debugSecureBlobPath;
+    if (p != null) return File(p);
+    // Under `flutter test`, refuse the real file: a test that saved settings
+    // without setting debugSecureBlobPath once wiped the user's setup.
+    if (Platform.environment['FLUTTER_TEST'] == 'true') {
+      throw StateError('tests must set debugSecureBlobPath; refusing to touch the real settings file');
+    }
+    return File('${Platform.environment['APPDATA']}\\PrivateIPTV\\settings.bin');
+  }
 
   Uint8List _run(Uint8List input, bool encrypt) {
     final inBlob = calloc<_DataBlob>();

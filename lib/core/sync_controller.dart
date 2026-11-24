@@ -40,9 +40,11 @@ class RestoreOption {
     final src = p['source'] == 'login'
         ? 'Provider login (${host(Settings.normalizeServer(p['iptv_server'] as String? ?? ''))})'
         : 'Playlist (${host(p['playlist_url'] as String?)})';
-    final fav = (p['favorites'] as List?)?.length ?? 0;
+    final profiles = Profile.decodeAll(p['profiles'], legacyFavorites: (p['favorites'] as List?)?.whereType<String>().toList());
+    final fav = profiles.fold(0, (n, p) => n + p.favorites.length);
     final maps = (p['guide_maps'] as Map?)?.length ?? 0;
-    return '$src · $fav favorites${maps > 0 ? ' · $maps pinned guides' : ''}';
+    return '$src · ${profiles.length > 1 ? '${profiles.length} profiles · ' : ''}$fav favorites'
+        '${maps > 0 ? ' · $maps pinned guides' : ''}';
   }
 }
 
@@ -111,6 +113,22 @@ class PcSyncServer extends ChangeNotifier {
     _apply(SyncCore.serverDecide(d.pub, action));
   }
 
+  /// Favorite changes devices made for their profile travel in their latest
+  /// snapshot until the PC acknowledges them (Settings.appliedFavOps).
+  void _takeFavOps(Map<String, dynamic> snaps) {
+    final ops = <FavOp>[];
+    for (final d in devices) {
+      if (!d.approved) continue;
+      try {
+        final last = (snaps[d.pub] as Map?)?['last'] as String? ?? '';
+        if (last.isEmpty) continue;
+        ops.addAll(FavOp.decodeAll((jsonDecode(last) as Map)['fav_ops']));
+      } catch (_) {}
+    }
+    final fresh = ops.where((op) => !app.settings.appliedFavOps.contains(op.id)).toList();
+    if (fresh.isNotEmpty) unawaited(app.applyDeviceFavOps(fresh));
+  }
+
   void _apply(Map<String, dynamic> st) {
     if (st['error'] != null) return;
     running = st['running'] as bool? ?? false;
@@ -118,6 +136,7 @@ class PcSyncServer extends ChangeNotifier {
     addrs = [for (final a in (st['addrs'] as List? ?? const [])) '$a'];
     devices = [for (final d in (st['devices'] as List? ?? const [])) SyncDevice.fromJson(d as Map<String, dynamic>)];
     final snaps = st['snapshots'] as Map<String, dynamic>? ?? const {};
+    _takeFavOps(snaps);
     restoreOptions = {
       for (final d in devices)
         if (_optionsFrom(snaps[d.pub]) case final o when o.isNotEmpty) d.pub: o,
@@ -213,6 +232,23 @@ class PhoneSyncClient extends ChangeNotifier {
     _set('Looking for your PC on this Wi-Fi…');
   }
 
+  /// Sends this device's snapshot (with its unacknowledged favorite changes)
+  /// right away, alongside the long-poll that may be waiting for minutes.
+  void pushNow() {
+    if (_addr.isEmpty || !paired) return;
+    unawaited(SyncCore.pull({
+      'addr': _addr,
+      'priv': _priv,
+      'pinnedPub': _serverPub,
+      'known': _version,
+      'wait': false,
+      'snapshot': _snapshot(),
+      'name': _deviceName,
+    }).catchError((_) => <String, dynamic>{}));
+  }
+
+  String get _deviceName => Device.model.isNotEmpty ? Device.model : (Device.isTv ? 'Android TV' : 'Android phone');
+
   void _set(String s, {String? code, bool waiting = false}) {
     status = s;
     this.code = code;
@@ -277,7 +313,7 @@ class PhoneSyncClient extends ChangeNotifier {
         // This device's own setup (sealed for the paired PC only), so the PC
         // can restore it if its own copy is ever lost.
         'snapshot': _snapshot(),
-        'name': Device.model.isNotEmpty ? Device.model : (Device.isTv ? 'Android TV' : 'Android phone'),
+        'name': _deviceName,
       });
       if (r['error'] != null) {
         fails++;
@@ -332,8 +368,13 @@ class PhoneSyncClient extends ChangeNotifier {
     try {
       if (s.backupPayload.isNotEmpty) backup = jsonDecode(s.backupPayload);
     } catch (_) {}
-    if (!s.complete && backup == null) return '';
-    return jsonEncode({'current': s.complete ? s.toSyncPayload() : null, 'backup': backup});
+    final ops = [for (final op in s.pendingFavOps) op.toJson()];
+    if (!s.complete && backup == null && ops.isEmpty) return '';
+    return jsonEncode({
+      'current': s.complete ? s.toSyncPayload() : null,
+      'backup': backup,
+      if (ops.isNotEmpty) 'fav_ops': ops,
+    });
   }
 
   // ---- Guide from the PC ----

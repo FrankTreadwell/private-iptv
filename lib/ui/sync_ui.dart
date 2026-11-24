@@ -97,7 +97,7 @@ class PcSyncSection extends StatelessWidget {
           Text(srv.error ??
               (srv.running
                   ? 'Open the app on your Android device on the same Wi-Fi. It finds this PC by itself and '
-                      'mirrors everything set here (VPN, playlist, guides, favorites). '
+                      'mirrors everything set here (VPN, playlist, guides, profiles and favorites). '
                       'Listening on ${srv.addrs.isEmpty ? 'port ${srv.port}' : srv.addrs.map((a) => '$a:${srv.port}').join(', ')}.'
                   : 'Sync is not running.')),
           const SizedBox(height: 8),
@@ -164,7 +164,7 @@ Future<void> _restore(BuildContext context, SyncDevice d, List<RestoreOption> op
     context: context,
     builder: (ctx) => AlertDialog(
       title: const Text('Replace this PC\'s settings?'),
-      content: Text('${pick.summary}\n\nThis replaces the PC\'s playlist, favorites and guide settings, '
+      content: Text('${pick.summary}\n\nThis replaces the PC\'s playlist, profiles, favorites and guide settings, '
           'and sends them to all your devices.'),
       actions: [
         TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),

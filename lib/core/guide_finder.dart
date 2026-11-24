@@ -1,21 +1,39 @@
 import 'epg.dart';
 
-/// Free public XMLTV guides offered when a favorite has no guide data.
+/// Free public XMLTV guides offered when correcting a channel's guide.
 /// All are fetched through the VPN like everything else.
 class PublicGuide {
-  const PublicGuide(this.label, this.url, this.note);
+  const PublicGuide(this.label, this.url, this.note, {this.searchOnly = false});
   final String label, url, note;
+
+  /// Too big to be a whole guide: only offered when correcting one channel by
+  /// hand (never by "Find automatically"). Its programmes are fetched only for
+  /// the channels pinned to it (the Go core's pin-only scan).
+  final bool searchOnly;
 }
 
+/// epgshare01's merge of every source it has (all countries, ~28,000
+/// channels). The channel list sits at the start of the file, so searching
+/// it downloads only a few MB; the whole file is ~200 MB.
+const allSourcesGuide = PublicGuide(
+  'Everything (epgshare01, all countries)',
+  'https://epgshare01.online/epgshare01/epg_ripper_ALL_SOURCES1.xml.gz',
+  'Search only · ~28,000 channels · channels picked here download the full ~200 MB file every ~12 h',
+  searchOnly: true,
+);
+
 const publicGuides = <PublicGuide>[
+  allSourcesGuide,
   PublicGuide('Pluto TV (US)', 'https://i.mjh.nz/PlutoTV/us.xml.gz', 'Free streaming channels · ~1 MB'),
   PublicGuide('Samsung TV Plus (US)', 'https://i.mjh.nz/SamsungTVPlus/us.xml.gz', 'Free streaming channels · ~0.5 MB'),
   PublicGuide('Plex (US)', 'https://i.mjh.nz/Plex/us.xml.gz', 'Free streaming channels · ~2.4 MB'),
   PublicGuide('PBS', 'https://i.mjh.nz/PBS/all.xml.gz', 'PBS stations and channels · ~0.5 MB'),
   PublicGuide('US channels', 'https://epgshare01.online/epgshare01/epg_ripper_US2.xml.gz', 'Cable & national networks · ~7 MB'),
+  PublicGuide('US channels (epg.pw)', 'https://epg.pw/xmltv/epg_US.xml.gz', 'Second US cable & network source · ~22 MB'),
   PublicGuide('US sports', 'https://epgshare01.online/epgshare01/epg_ripper_US_SPORTS1.xml.gz', 'Sports networks · ~1 MB'),
   PublicGuide('US local stations', 'https://epgshare01.online/epgshare01/epg_ripper_US_LOCALS1.xml.gz',
       'Local broadcast stations by call sign (WNET, WCBS…) · ~60 MB'),
+  PublicGuide('UK channels', 'https://epgshare01.online/epgshare01/epg_ripper_UK1.xml.gz', 'UK broadcast & cable channels · ~3 MB'),
 ];
 
 final _prefix = RegExp(r'^[^:|]{1,8}[:|]\s*');
@@ -48,19 +66,30 @@ Set<String> _calls(String s) => {
         if (!_callSignStop.contains(m[1])) m[1]!,
     };
 
+/// Tokens of the playlist channel being matched, computed once per search.
+class _Target {
+  _Target(String channelName)
+      : tokens = _tokens(channelName),
+        calls = _calls(channelName);
+  final Set<String> tokens, calls;
+  late final String joined = tokens.join();
+}
+
 /// Similarity 0..1 between a playlist channel name and a guide channel.
-double matchScore(String channelName, GuideChannel g) {
-  final a = _tokens(channelName);
-  final ac = _calls(channelName);
+double matchScore(String channelName, GuideChannel g) => _score(_Target(channelName), g);
+
+double _score(_Target t, GuideChannel g) {
+  final a = t.tokens;
+  if (a.isEmpty) return 0;
   var best = 0.0;
   for (final n in g.names.isEmpty ? [g.id] : g.names) {
     final b = _tokens(n);
-    if (a.isEmpty || b.isEmpty) continue;
+    if (b.isEmpty) continue;
     final common = a.intersection(b).length;
     var s = 2 * common / (a.length + b.length);
-    if (a.join() == b.join()) s = 1;
+    if (t.joined == b.join()) s = 1;
     // A shared call sign identifies a local station on its own.
-    if (ac.isNotEmpty && ac.intersection(_calls(n)).isNotEmpty) s = (s + 0.6).clamp(0.85, 1).toDouble();
+    if (t.calls.isNotEmpty && t.calls.intersection(_calls(n)).isNotEmpty) s = (s + 0.6).clamp(0.85, 1).toDouble();
     if (s > best) best = s;
   }
   return best;
@@ -70,10 +99,11 @@ double matchScore(String channelName, GuideChannel g) {
 /// channels whose name or id contains it are kept.
 List<(GuideChannel, double)> rankGuideChannels(String channelName, List<GuideChannel> channels, {String query = '', int limit = 200}) {
   final q = query.trim().toLowerCase();
+  final t = _Target(channelName);
   final scored = <(GuideChannel, double)>[];
   for (final g in channels) {
     if (q.isNotEmpty && !g.id.toLowerCase().contains(q) && !g.names.any((n) => n.toLowerCase().contains(q))) continue;
-    final s = matchScore(channelName, g);
+    final s = _score(t, g);
     if (q.isEmpty && s == 0) continue;
     scored.add((g, s));
   }
