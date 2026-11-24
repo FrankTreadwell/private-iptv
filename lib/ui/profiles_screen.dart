@@ -123,6 +123,32 @@ class _ProfileEditScreenState extends State<ProfileEditScreen> {
     super.dispose();
   }
 
+  /// Back keeps the changes, like Save (it used to drop them silently, e.g.
+  /// freshly assigned channels). A new profile nobody named is just dropped;
+  /// changes that don't validate ask first.
+  Future<void> _leave() async {
+    if (_isNew && _name.text.trim().isEmpty) {
+      Navigator.pop(context);
+      return;
+    }
+    if (_form.currentState?.validate() ?? false) {
+      _save();
+      return;
+    }
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Discard changes?'),
+        content: const Text('Some fields need fixing before this profile can be saved.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Keep editing')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Discard')),
+        ],
+      ),
+    );
+    if (discard == true && mounted) Navigator.pop(context);
+  }
+
   void _save() {
     if (!(_form.currentState?.validate() ?? false)) return;
     _p
@@ -165,92 +191,98 @@ class _ProfileEditScreenState extends State<ProfileEditScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final canDemote = _otherAdmin && !_isActive;
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(_isNew ? 'New profile' : 'Edit profile'),
-        actions: [
-          if (!_isNew)
-            IconButton(
-              tooltip: _isActive
-                  ? 'You cannot delete the profile you are using'
-                  : (!_p.restricted && !_otherAdmin ? 'The last admin profile cannot be deleted' : 'Delete profile'),
-              icon: const Icon(Icons.delete_outline),
-              onPressed: _isActive || (!_p.restricted && !_otherAdmin) ? null : _delete,
-            ),
-        ],
-      ),
-      body: Form(
-        key: _form,
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            TextFormField(
-              controller: _name,
-              autofocus: _isNew,
-              decoration: const InputDecoration(labelText: 'Name', border: OutlineInputBorder()),
-              validator: (v) {
-                final n = v?.trim() ?? '';
-                if (n.isEmpty) return 'Required';
-                if (app.settings.profiles.any((x) => x.id != _p.id && x.name.toLowerCase() == n.toLowerCase())) {
-                  return 'Another profile has this name';
-                }
-                return null;
-              },
-            ),
-            const SizedBox(height: 16),
-            Text('Type', style: theme.textTheme.titleMedium),
-            const SizedBox(height: 8),
-            SegmentedButton<ProfileKind>(
-              segments: const [
-                ButtonSegment(value: ProfileKind.admin, icon: Icon(Icons.admin_panel_settings), label: Text('Admin')),
-                ButtonSegment(value: ProfileKind.restricted, icon: Icon(Icons.child_care), label: Text('Restricted')),
-              ],
-              selected: {_p.kind},
-              onSelectionChanged: (s) {
-                if (s.first == ProfileKind.restricted && !_isNew && !_p.restricted && !canDemote) return;
-                setState(() => _p.kind = s.first);
-              },
-            ),
-            const SizedBox(height: 4),
-            Text(
-              _p.restricted
-                  ? 'Sees only the channels assigned below. Cannot change settings.'
-                  : !_isNew && !canDemote
-                      ? 'All channels and settings. (${_isActive ? 'This is the profile you are using' : 'At least one admin profile is needed'}, '
-                          'so it stays admin.)'
-                      : 'All channels and settings.',
-              style: theme.textTheme.bodySmall,
-            ),
-            if (_p.restricted) ...[
-              const SizedBox(height: 16),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.playlist_add_check),
-                title: const Text('Channels this profile can watch'),
-                subtitle: Text(_accessSummary(_p)),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: _editChannels,
+    return PopScope(
+      canPop: false, // Back goes through _leave (Navigator.pop still works)
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _leave();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(_isNew ? 'New profile' : 'Edit profile'),
+          actions: [
+            if (!_isNew)
+              IconButton(
+                tooltip: _isActive
+                    ? 'You cannot delete the profile you are using'
+                    : (!_p.restricted && !_otherAdmin ? 'The last admin profile cannot be deleted' : 'Delete profile'),
+                icon: const Icon(Icons.delete_outline),
+                onPressed: _isActive || (!_p.restricted && !_otherAdmin) ? null : _delete,
               ),
-            ],
-            const SizedBox(height: 16),
-            TextFormField(
-              controller: _pin,
-              obscureText: true,
-              keyboardType: TextInputType.number,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              maxLength: 8,
-              decoration: InputDecoration(
-                labelText: 'PIN (optional)',
-                helperText: _p.restricted
-                    ? 'Asked for when someone switches to this profile.'
-                    : 'Recommended: stops restricted profiles from switching to this one.',
-                border: const OutlineInputBorder(),
-              ),
-              validator: (v) => (v ?? '').isNotEmpty && v!.length < 4 ? 'Use 4 to 8 digits' : null,
-            ),
-            const SizedBox(height: 24),
-            FilledButton.icon(onPressed: _save, icon: const Icon(Icons.save), label: const Text('Save')),
           ],
+        ),
+        body: Form(
+          key: _form,
+          child: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              TextFormField(
+                controller: _name,
+                autofocus: _isNew,
+                decoration: const InputDecoration(labelText: 'Name', border: OutlineInputBorder()),
+                validator: (v) {
+                  final n = v?.trim() ?? '';
+                  if (n.isEmpty) return 'Required';
+                  if (app.settings.profiles.any((x) => x.id != _p.id && x.name.toLowerCase() == n.toLowerCase())) {
+                    return 'Another profile has this name';
+                  }
+                  return null;
+                },
+              ),
+              const SizedBox(height: 16),
+              Text('Type', style: theme.textTheme.titleMedium),
+              const SizedBox(height: 8),
+              SegmentedButton<ProfileKind>(
+                segments: const [
+                  ButtonSegment(value: ProfileKind.admin, icon: Icon(Icons.admin_panel_settings), label: Text('Admin')),
+                  ButtonSegment(value: ProfileKind.restricted, icon: Icon(Icons.child_care), label: Text('Restricted')),
+                ],
+                selected: {_p.kind},
+                onSelectionChanged: (s) {
+                  if (s.first == ProfileKind.restricted && !_isNew && !_p.restricted && !canDemote) return;
+                  setState(() => _p.kind = s.first);
+                },
+              ),
+              const SizedBox(height: 4),
+              Text(
+                _p.restricted
+                    ? 'Sees only the channels assigned below. Cannot change settings.'
+                    : !_isNew && !canDemote
+                        ? 'All channels and settings. (${_isActive ? 'This is the profile you are using' : 'At least one admin profile is needed'}, '
+                            'so it stays admin.)'
+                        : 'All channels and settings.',
+                style: theme.textTheme.bodySmall,
+              ),
+              if (_p.restricted) ...[
+                const SizedBox(height: 16),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.playlist_add_check),
+                  title: const Text('Channels this profile can watch'),
+                  subtitle: Text(_accessSummary(_p)),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: _editChannels,
+                ),
+              ],
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: _pin,
+                obscureText: true,
+                keyboardType: TextInputType.number,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                maxLength: 8,
+                decoration: InputDecoration(
+                  labelText: 'PIN (optional)',
+                  helperText: _p.restricted
+                      ? 'Asked for when someone switches to this profile.'
+                      : 'Recommended: stops restricted profiles from switching to this one.',
+                  border: const OutlineInputBorder(),
+                ),
+                validator: (v) => (v ?? '').isNotEmpty && v!.length < 4 ? 'Use 4 to 8 digits' : null,
+              ),
+              const SizedBox(height: 24),
+              FilledButton.icon(onPressed: _save, icon: const Icon(Icons.save), label: const Text('Save')),
+            ],
+          ),
         ),
       ),
     );
@@ -305,39 +337,46 @@ class _ChannelAccessScreenState extends State<ChannelAccessScreen> {
   @override
   Widget build(BuildContext context) {
     final pl = app.playlist;
-    return DefaultTabController(
-      length: 2,
-      child: Scaffold(
-        appBar: AppBar(
-          title: const Text('Assign channels'),
-          actions: [
-            IconButton(
-              tooltip: _onlySelected ? 'Show everything' : 'Show only selected',
-              isSelected: _onlySelected,
-              icon: const Icon(Icons.checklist),
-              onPressed: () => setState(() => _onlySelected = !_onlySelected),
-            ),
-            TextButton(onPressed: () => Navigator.pop(context, (_groups, _channels)), child: const Text('Done')),
-          ],
-          bottom: TabBar(tabs: [
-            Tab(text: 'Groups (${_groups.length})'),
-            Tab(text: 'Channels (${_channels.length})'),
-          ]),
-        ),
-        body: pl == null
-            ? const Center(child: Padding(padding: EdgeInsets.all(24), child: Text('Connect and load the playlist first.')))
-            : Column(
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-                    child: TextField(
-                      decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Search', border: OutlineInputBorder()),
-                      onChanged: (v) => setState(() => _query = v.trim()),
-                    ),
-                  ),
-                  Expanded(child: TabBarView(children: [_groupList(), _channelList()])),
-                ],
+    // Back keeps the selection too, same as Done.
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) Navigator.pop(context, (_groups, _channels));
+      },
+      child: DefaultTabController(
+        length: 2,
+        child: Scaffold(
+          appBar: AppBar(
+            title: const Text('Assign channels'),
+            actions: [
+              IconButton(
+                tooltip: _onlySelected ? 'Show everything' : 'Show only selected',
+                isSelected: _onlySelected,
+                icon: const Icon(Icons.checklist),
+                onPressed: () => setState(() => _onlySelected = !_onlySelected),
               ),
+              TextButton(onPressed: () => Navigator.pop(context, (_groups, _channels)), child: const Text('Done')),
+            ],
+            bottom: TabBar(tabs: [
+              Tab(text: 'Groups (${_groups.length})'),
+              Tab(text: 'Channels (${_channels.length})'),
+            ]),
+          ),
+          body: pl == null
+              ? const Center(child: Padding(padding: EdgeInsets.all(24), child: Text('Connect and load the playlist first.')))
+              : Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                      child: TextField(
+                        decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Search', border: OutlineInputBorder()),
+                        onChanged: (v) => setState(() => _query = v.trim()),
+                      ),
+                    ),
+                    Expanded(child: TabBarView(children: [_groupList(), _channelList()])),
+                  ],
+                ),
+        ),
       ),
     );
   }

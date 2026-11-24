@@ -111,38 +111,40 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
     if (_isSpecial(_group) && _group != _favGroup && !_specialGroups(app).any((s) => s.$1 == _group)) {
       _group = _allGroups; // switched to a restricted profile, or the profile was deleted
     }
-    if (pl != _filteredFrom || _isSpecial(_group)) _refilter();
+    if (pl != _filteredFrom || _isSpecial(_group) || (_query.isNotEmpty && app.epg != _searchedEpg)) _refilter();
     if (mounted) setState(() {});
   }
 
   void _refilter() {
     final pl = app.visiblePlaylist;
     _filteredFrom = pl;
+    _searchedEpg = app.epg;
+    _guideHits = const [];
     if (pl == null) {
       _visible = const [];
       return;
     }
     final q = _query.toLowerCase();
     final g = _group;
+    // The channels of the selected group, before the search.
+    final List<Channel> scope;
     if (_isSpecial(g)) {
-      final from = g == _favGroup
+      scope = g == _favGroup
           ? app.favoriteChannels
           : app.restrictedProfileChannels(profileId: g == _profilesGroup ? null : g.substring(_profilePrefix.length));
-      _visible = [
-        for (final c in from)
-          if (q.isEmpty || c.searchKey.contains(q)) c,
-      ];
-      return;
+    } else {
+      scope = g == _allGroups ? pl.channels : [for (final c in pl.channels) if (c.group == g) c];
     }
-    if (q.isEmpty && g == _allGroups) {
-      _visible = pl.channels;
-      return;
+    _visible = q.isEmpty ? scope : [for (final c in scope) if (c.searchKey.contains(q)) c];
+    final epg = app.epg;
+    if (epg != null && q.length >= 2) {
+      _guideHits = searchGuide(epg, scope, q, DateTime.now().millisecondsSinceEpoch ~/ 1000);
     }
-    _visible = [
-      for (final c in pl.channels)
-        if ((g == _allGroups || c.group == g) && (q.isEmpty || c.searchKey.contains(q))) c,
-    ];
   }
+
+  /// Programmes in the guide matching the search (shown after the channels).
+  List<GuideHit> _guideHits = const [];
+  Epg? _searchedEpg;
 
   void _onSearch(String v) {
     _debounce?.cancel();
@@ -161,6 +163,20 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
 
   void _open(int i) {
     Navigator.of(context).push(MaterialPageRoute(builder: (_) => PlayerScreen(channels: _visible, startIndex: i)));
+  }
+
+  /// Plays the channel of a guide result; channel up/down moves through the
+  /// other results' channels.
+  void _openHit(int j) {
+    final chans = <Channel>[];
+    var start = 0;
+    for (var k = 0; k < _guideHits.length; k++) {
+      final c = _guideHits[k].channel;
+      final at = chans.indexOf(c);
+      if (k == j) start = at >= 0 ? at : chans.length;
+      if (at < 0) chans.add(c);
+    }
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => PlayerScreen(channels: chans, startIndex: start)));
   }
 
   Future<void> _logout() async {
@@ -196,12 +212,21 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
   }
 
   // A text field normally keeps the arrow keys (to move the cursor), which
-  // traps TV remotes in it; here up/down always leave the field.
+  // traps TV remotes in it. Here Down goes to the results and Up leaves the
+  // field; on TV, Left/Right leave it too. `ignoreTextFields: false` matters:
+  // by default a text field ignores directional focus requests.
   Widget _searchField() => Shortcuts(
-        shortcuts: const {
-          SingleActivator(LogicalKeyboardKey.arrowDown): DirectionalFocusIntent(TraversalDirection.down),
-          SingleActivator(LogicalKeyboardKey.arrowUp): DirectionalFocusIntent(TraversalDirection.up),
-          SingleActivator(LogicalKeyboardKey.escape): DismissIntent(),
+        shortcuts: {
+          const SingleActivator(LogicalKeyboardKey.arrowDown): const DismissIntent(),
+          const SingleActivator(LogicalKeyboardKey.arrowUp):
+              const DirectionalFocusIntent(TraversalDirection.up, ignoreTextFields: false),
+          if (Device.isTv) ...{
+            const SingleActivator(LogicalKeyboardKey.arrowLeft):
+                const DirectionalFocusIntent(TraversalDirection.left, ignoreTextFields: false),
+            const SingleActivator(LogicalKeyboardKey.arrowRight):
+                const DirectionalFocusIntent(TraversalDirection.right, ignoreTextFields: false),
+          },
+          const SingleActivator(LogicalKeyboardKey.escape): const DismissIntent(),
         },
         child: Actions(
           actions: {DismissIntent: CallbackAction<DismissIntent>(onInvoke: (_) => _focusResults())},
@@ -212,7 +237,9 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
             textInputAction: TextInputAction.search,
             onSubmitted: (_) => _focusResults(),
             decoration: InputDecoration(
-              hintText: 'Search ${app.visiblePlaylist?.channels.length ?? 0} channels',
+              hintText: app.epg != null
+                  ? 'Search ${app.visiblePlaylist?.channels.length ?? 0} channels and the guide'
+                  : 'Search ${app.visiblePlaylist?.channels.length ?? 0} channels',
               prefixIcon: const Icon(Icons.search),
               border: InputBorder.none,
             ),
@@ -409,7 +436,7 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
   }
 
   Widget _channelList() {
-    if (_visible.isEmpty) {
+    if (_visible.isEmpty && _guideHits.isEmpty) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -426,10 +453,34 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
     final logos = app.settings.showLogos && gw != null && app.vpnUp;
     final epg = app.epg;
     final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final hits = _guideHits;
+    final now = DateTime.now();
     return ListView.builder(
-      itemCount: _visible.length,
+      itemCount: _visible.length + (hits.isEmpty ? 0 : hits.length + 1),
       itemExtent: 60, // fixed extent: O(1) layout for huge lists
       itemBuilder: (context, i) {
+        if (i >= _visible.length) {
+          if (i == _visible.length) return _guideHeader(hits.length);
+          final j = i - _visible.length - 1;
+          final h = hits[j];
+          final c = h.channel;
+          final routable = Gateway.isRoutable(c.url);
+          return ListTile(
+            key: ValueKey('hit:${c.index}:${h.programme.start}'),
+            focusNode: _visible.isEmpty && j == 0 ? _firstChannel : null,
+            enabled: routable,
+            leading: SizedBox.square(
+              dimension: 40,
+              child: logos && c.logo.isNotEmpty && Gateway.isRoutable(c.logo) ? _Logo(gw.fetch(c.logo)) : const Icon(Icons.event),
+            ),
+            title: Text(h.programme.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+            subtitle: Text('${c.name}  ·  ${whenLabel(h.programme, now)}', maxLines: 1, overflow: TextOverflow.ellipsis),
+            trailing: h.programme.start * 1000 <= now.millisecondsSinceEpoch
+                ? Icon(Icons.play_circle_outline, color: Theme.of(context).colorScheme.primary)
+                : null,
+            onTap: routable && app.vpnUp ? () => _openHit(j) : null,
+          );
+        }
         final c = _visible[i];
         final routable = Gateway.isRoutable(c.url);
         final (cur, next) = epg?.nowNext(c, nowSec) ?? (null, null);
@@ -457,6 +508,19 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
           onLongPress: () => app.toggleFavorite(c),
         );
       },
+    );
+  }
+
+  Widget _guideHeader(int n) {
+    final t = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
+      child: Row(children: [
+        Icon(Icons.calendar_view_day, size: 18, color: t.colorScheme.primary),
+        const SizedBox(width: 8),
+        Text(n >= 200 ? 'In the guide (first 200)' : 'In the guide ($n)',
+            style: t.textTheme.titleSmall?.copyWith(color: t.colorScheme.primary)),
+      ]),
     );
   }
 

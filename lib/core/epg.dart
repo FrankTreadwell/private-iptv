@@ -129,6 +129,51 @@ class Epg {
   }
 }
 
+typedef GuideHit = ({Channel channel, Programme programme});
+
+/// Guide search: programmes on [channels] whose title contains [query]
+/// (case-insensitive) and that haven't ended at [nowSec]. Copies of a
+/// channel (same guide, or same name apart from HD/FHD/4K) give one hit,
+/// on the first such channel in [channels]. On now first, then by start.
+List<GuideHit> searchGuide(Epg epg, List<Channel> channels, String query, int nowSec, {int limit = 200}) {
+  final q = query.trim().toLowerCase();
+  if (q.isEmpty) return const [];
+  final seenKeys = <String>{};
+  final seen = <String>{};
+  final hits = <GuideHit>[];
+  for (final c in channels) {
+    if (!seenKeys.add(c.epgKey)) continue;
+    final base = _copyBase(c.name);
+    for (final p in epg.range(c, nowSec, 1 << 40)) {
+      if (p.title.toLowerCase().contains(q) && seen.add('$base\u0000${p.start}\u0000${p.title}')) {
+        hits.add((channel: c, programme: p));
+      }
+    }
+  }
+  bool live(Programme p) => p.start <= nowSec;
+  hits.sort((a, b) {
+    final la = live(a.programme), lb = live(b.programme);
+    if (la != lb) return la ? -1 : 1;
+    return a.programme.start.compareTo(b.programme.start);
+  });
+  return hits.length > limit ? hits.sublist(0, limit) : hits;
+}
+
+final _quality = RegExp(r'\b(uhd|fhd|hd|sd|4k|hevc|h265|raw|backup|\d{3,4}p)\b|[^a-z0-9 ]', caseSensitive: false);
+
+String _copyBase(String name) => name.toLowerCase().replaceAll(_quality, ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+
+const _weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+/// "On now · 8:00 PM–10:00 PM", "9:00 PM–10:00 PM" (today) or "Tue 9:00 PM–10:00 PM".
+String whenLabel(Programme p, DateTime now) {
+  final nowSec = now.millisecondsSinceEpoch ~/ 1000;
+  if (p.start <= nowSec) return 'On now · ${timeRange(p)}';
+  final s = p.startTime;
+  final today = s.year == now.year && s.month == now.month && s.day == now.day;
+  return today ? timeRange(p) : '${_weekdays[s.weekday - 1]} ${timeRange(p)}';
+}
+
 /// 12-hour clock, e.g. "9:05 PM".
 String hhmm(DateTime t) {
   final h = t.hour % 12 == 0 ? 12 : t.hour % 12;
