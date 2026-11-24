@@ -13,6 +13,10 @@ import '../core/gateway.dart';
 import '../core/m3u.dart';
 import 'favorite_button.dart';
 
+/// The only protocols mpv may open (enforcement layer 4 below). Shared with
+/// the guide preview.
+const kMpvProtocolWhitelist = ['http', 'https', 'tcp', 'tls', 'crypto', 'httpproxy', 'data'];
+
 /// Plays channels strictly through the local VPN gateway.
 ///
 /// Enforcement layers:
@@ -37,7 +41,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   final app = AppController.instance;
   late final Player _player = Player(
     configuration: PlayerConfiguration(
-      protocolWhitelist: const ['http', 'https', 'tcp', 'tls', 'crypto', 'httpproxy', 'data'],
+      protocolWhitelist: kMpvProtocolWhitelist,
       // Phones/TVs have far less RAM than a PC; a smaller stream buffer is enough for live TV.
       bufferSize: (_android ? 8 : 32) * 1024 * 1024,
       logLevel: MPVLogLevel.error,
@@ -356,9 +360,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                     StreamBuilder<bool>(
                       stream: _player.stream.buffering,
                       initialData: _player.state.buffering,
-                      builder: (context, s) => s.data == true
-                          ? const Center(child: CircularProgressIndicator(color: Colors.white70))
-                          : const SizedBox.shrink(),
+                      builder: (context, s) => s.data == true ? const Center(child: CircularProgressIndicator(color: Colors.white70)) : const SizedBox.shrink(),
                     ),
                   _fade(show, Align(alignment: Alignment.topCenter, child: _topBar())),
                   _fade(show, Align(alignment: Alignment.bottomCenter, child: _guidePanel())),
@@ -366,8 +368,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                     Center(
                       child: Padding(
                         padding: const EdgeInsets.all(24),
-                        child: Text(redactUrl(_err!),
-                            textAlign: TextAlign.center, style: const TextStyle(color: Colors.redAccent, fontSize: 16)),
+                        child: Text(redactUrl(_err!), textAlign: TextAlign.center, style: const TextStyle(color: Colors.redAccent, fontSize: 16)),
                       ),
                     ),
                 ],
@@ -421,13 +422,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   ),
                 ),
                 FavoriteButton(key: ValueKey(_ch.favKey), channel: _ch, color: Colors.white),
-                IconButton(
-                    color: Colors.white,
-                    tooltip: 'Previous channel',
-                    icon: const Icon(Icons.keyboard_arrow_up),
-                    onPressed: () => _step(-1)),
-                IconButton(
-                    color: Colors.white, tooltip: 'Next channel', icon: const Icon(Icons.keyboard_arrow_down), onPressed: () => _step(1)),
+                IconButton(color: Colors.white, tooltip: 'Previous channel', icon: const Icon(Icons.keyboard_arrow_up), onPressed: () => _step(-1)),
+                IconButton(color: Colors.white, tooltip: 'Next channel', icon: const Icon(Icons.keyboard_arrow_down), onPressed: () => _step(1)),
               ],
             ),
           ),
@@ -444,8 +440,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     final progress = cur == null ? null : ((now - cur.start) / (cur.stop - cur.start)).clamp(0.0, 1.0);
     return DecoratedBox(
       decoration: BoxDecoration(
-        gradient: LinearGradient(
-            begin: Alignment.bottomCenter, end: Alignment.topCenter, colors: [_shade[0], _shade[0], _shade[1]], stops: const [0, 0.6, 1]),
+        gradient: LinearGradient(begin: Alignment.bottomCenter, end: Alignment.topCenter, colors: [_shade[0], _shade[0], _shade[1]], stops: const [0, 0.6, 1]),
       ),
       child: SafeArea(
         top: false,
@@ -463,10 +458,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
                     textBaseline: TextBaseline.alphabetic,
                     children: [
                       Flexible(
-                        child: Text(cur.title,
-                            style: theme.textTheme.headlineSmall?.copyWith(color: Colors.white),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis),
+                        child:
+                            Text(cur.title, style: theme.textTheme.headlineSmall?.copyWith(color: Colors.white), maxLines: 1, overflow: TextOverflow.ellipsis),
                       ),
                       const SizedBox(width: 16),
                       Text(timeRange(cur), style: const TextStyle(color: Colors.white70, fontSize: 16)),
@@ -479,8 +472,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   ),
                   if (cur.desc.isNotEmpty) ...[
                     const SizedBox(height: 8),
-                    Text(cur.desc,
-                        style: const TextStyle(color: Colors.white70, fontSize: 15), maxLines: 2, overflow: TextOverflow.ellipsis),
+                    Text(cur.desc, style: const TextStyle(color: Colors.white70, fontSize: 15), maxLines: 2, overflow: TextOverflow.ellipsis),
                   ],
                 ],
                 if (next != null) ...[
