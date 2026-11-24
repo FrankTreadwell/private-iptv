@@ -11,6 +11,7 @@ import '../core/m3u.dart';
 import 'player_screen.dart';
 import 'favorites_guide_screen.dart';
 import 'guide_preview.dart';
+import 'live_player.dart';
 import 'settings_screen.dart';
 
 /// Classic EPG grid: channel names on the left, a horizontally scrolling
@@ -56,6 +57,7 @@ class _GuideScreenState extends State<GuideScreen> {
   // ---- Selection: drives the preview and the info panel ----
   bool _withPreview = false; // set in build; off on narrow (phone portrait) screens
   bool _previewOn = true; // off while the full-screen player is open
+  final _live = LivePlayer(); // the preview's player, lent to the full-screen player
   Channel? _selCh;
   Programme? _selProg; // null: whatever is on now
 
@@ -134,6 +136,7 @@ class _GuideScreenState extends State<GuideScreen> {
     for (final n in [..._nodes.values, ..._nameNodes.values]) {
       n.dispose();
     }
+    _live.dispose();
     super.dispose();
   }
 
@@ -147,12 +150,23 @@ class _GuideScreenState extends State<GuideScreen> {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(why)));
       return;
     }
-    // Close the preview's stream first: providers often allow only one.
+    // The preview's player goes full screen with the stream still running
+    // (no reload, and still one connection, since providers often allow only
+    // one); the preview hides its picture meanwhile.
+    final shared = _withPreview;
     setState(() => _previewOn = false);
-    await WidgetsBinding.instance.endOfFrame;
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => PlayerScreen(channels: list, startIndex: i, live: shared ? _live : null)));
     if (!mounted) return;
-    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => PlayerScreen(channels: list, startIndex: i)));
-    if (mounted) setState(() => _previewOn = true);
+    setState(() {
+      _previewOn = true;
+      // Back from full screen: keep showing whatever channel was last
+      // watched there (it's still playing) instead of reloading the old one.
+      final cur = _live.current;
+      if (shared && cur != null && list.contains(cur) && !identical(cur, _selCh)) {
+        _selCh = cur;
+        _selProg = null;
+      }
+    });
   }
 
   /// Mouse/touch with the preview showing: the first tap selects (preview +
@@ -265,62 +279,51 @@ class _GuideScreenState extends State<GuideScreen> {
       body: epg == null
           ? _empty()
           : LayoutBuilder(builder: (context, outer) {
+              // Layouts: preview + details above the grid (PC, TV); beside it on
+              // short wide screens (phone sideways); none on a phone held upright.
+              final side = outer.maxWidth >= 600 && outer.maxHeight < 420 && outer.maxHeight >= 220;
               // Keep the guide off the screen edges (more on a TV, for overscan).
-              final pad = outer.maxWidth < 600
+              final pad = outer.maxWidth < 600 || side
                   ? 8.0
                   : Device.isTv
                       ? 28.0
                       : 20.0;
               final w = outer.maxWidth - 2 * pad;
               final h = outer.maxHeight - 2 * pad;
-              _withPreview = w >= 600 && h >= 380;
+              _withPreview = side || (w >= 600 && h >= 380);
               _rowH = h < 700 ? 64.0 : 84.0;
               final previewH = (h * 0.36).clamp(140.0, 340.0);
-              final nameW = _nameWFor(w);
-              final gridW = (w - nameW - 1).clamp(200.0, double.infinity);
+              final sideW = (w * 0.34).clamp(220.0, 360.0);
+              final gridAreaW = side ? w - sideW - pad : w;
+              final nameW = _nameWFor(gridAreaW);
+              final gridW = (gridAreaW - nameW - 1).clamp(200.0, double.infinity);
               _setPpm(gridW / _visibleMinFor(gridW));
               final totalW = _spanHours * 60 * _ppm;
               final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
               final nowX = _xFor(nowSec);
               final compact = _rowH < 80;
               if (_withPreview && _selCh == null && list.isNotEmpty) _selCh = list.first;
-              return Padding(
-                padding: EdgeInsets.all(pad),
-                child: Column(
+              final preview = AspectRatio(
+                aspectRatio: 16 / 9,
+                child: GuidePreview(
+                  live: _live,
+                  channel: _selCh,
+                  showVideo: _previewOn,
+                  onTap: () {
+                    final i = _selCh == null ? -1 : list.indexOf(_selCh!);
+                    if (i >= 0) _play(list, i);
+                  },
+                ),
+              );
+              final info = _InfoPanel(
+                channel: _selCh,
+                programme: _selProg,
+                rowProgrammes: _selCh == null ? const [] : _rowProgrammes(_selCh!),
+                nowSec: nowSec,
+                dayLabel: _dayLabel,
+              );
+              final grid = Column(
                   children: [
-                    if (_withPreview) ...[
-                      SizedBox(
-                        height: previewH,
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            AspectRatio(
-                              aspectRatio: 16 / 9,
-                              child: _previewOn
-                                  ? GuidePreview(
-                                      channel: _selCh,
-                                      onTap: () {
-                                        final i = _selCh == null ? -1 : list.indexOf(_selCh!);
-                                        if (i >= 0) _play(list, i);
-                                      },
-                                    )
-                                  : const ColoredBox(color: Colors.black),
-                            ),
-                            SizedBox(width: pad),
-                            Expanded(
-                              child: _InfoPanel(
-                                channel: _selCh,
-                                programme: _selProg,
-                                rowProgrammes: _selCh == null ? const [] : _rowProgrammes(_selCh!),
-                                nowSec: nowSec,
-                                dayLabel: _dayLabel,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      SizedBox(height: pad * 0.75),
-                    ],
                     SizedBox(
                       height: _headerH,
                       child: Row(
@@ -404,7 +407,13 @@ class _GuideScreenState extends State<GuideScreen> {
                                         compact: compact,
                                         rowSelected: identical(list[i], _selCh),
                                         selectedStart: _selProg?.start,
-                                        onTap: (p) => _tapSelects(list[i], p) ? _select(list[i], p) : _pick(list, i, p),
+                                        // With the preview: first tap selects, the next one (or OK on a TV)
+                                        // watches the channel. Details stay on long-press.
+                                        onTap: (p) => _tapSelects(list[i], p)
+                                            ? _select(list[i], p)
+                                            : _withPreview
+                                                ? _play(list, i)
+                                                : _pick(list, i, p),
                                         onLongPress: (p) => _details(list, i, p),
                                         nodeFor: (p) => _blockNode(i, p.start),
                                         onFocus: (p) {
@@ -424,7 +433,39 @@ class _GuideScreenState extends State<GuideScreen> {
                       ),
                     ),
                   ],
-                ),
+                );
+              return Padding(
+                padding: EdgeInsets.all(pad),
+                child: side
+                    ? Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          SizedBox(
+                            width: sideW,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [preview, SizedBox(height: pad), Expanded(child: info)],
+                            ),
+                          ),
+                          SizedBox(width: pad),
+                          Expanded(child: grid),
+                        ],
+                      )
+                    : Column(
+                        children: [
+                          if (_withPreview) ...[
+                            SizedBox(
+                              height: previewH,
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [preview, SizedBox(width: pad), Expanded(child: info)],
+                              ),
+                            ),
+                            SizedBox(height: pad * 0.75),
+                          ],
+                          Expanded(child: grid),
+                        ],
+                      ),
               );
             }),
     );
@@ -600,13 +641,18 @@ class _InfoPanel extends StatelessWidget {
     final hint = channel == null
         ? ''
         : Device.isTv
-            ? (live || shown == null ? 'Press OK to watch' : 'Press OK for details')
-            : (live || shown == null ? 'Click again or click the picture to watch' : 'Click again for details');
+            ? 'Press OK to watch'
+            : 'Click again or click the picture to watch';
 
     return LayoutBuilder(builder: (context, box) {
       final tight = box.maxHeight < 210; // TV-sized panel: drop the "Next" line
+      final tiny = box.maxHeight < 160; // phone sideways: also drop description and hint
       return Container(
-        padding: tight ? const EdgeInsets.fromLTRB(16, 10, 16, 10) : const EdgeInsets.fromLTRB(20, 14, 20, 14),
+        padding: tiny
+            ? const EdgeInsets.fromLTRB(12, 8, 12, 8)
+            : tight
+                ? const EdgeInsets.fromLTRB(16, 10, 16, 10)
+                : const EdgeInsets.fromLTRB(20, 14, 20, 14),
         decoration: BoxDecoration(
           color: scheme.surfaceContainer,
           borderRadius: BorderRadius.circular(8),
@@ -629,15 +675,20 @@ class _InfoPanel extends StatelessWidget {
                           style: text.titleMedium?.copyWith(color: scheme.tertiary, fontWeight: FontWeight.w700)),
                     ],
                   ),
-                  const SizedBox(height: 6),
+                  SizedBox(height: tiny ? 2 : 6),
                   Text(
                     shown == null ? 'No guide data' : (shown.title.isEmpty ? '(untitled)' : shown.title),
-                    maxLines: 1,
+                    maxLines: tiny ? 2 : 1,
                     overflow: TextOverflow.ellipsis,
-                    style: (tight ? text.titleLarge : text.headlineSmall)?.copyWith(color: scheme.primary, fontWeight: FontWeight.w700),
+                    style: (tiny
+                            ? text.titleMedium
+                            : tight
+                                ? text.titleLarge
+                                : text.headlineSmall)
+                        ?.copyWith(color: scheme.primary, fontWeight: FontWeight.w700),
                   ),
                   if (shown != null) ...[
-                    const SizedBox(height: 4),
+                    SizedBox(height: tiny ? 2 : 4),
                     Text('${live ? 'On now' : dayLabel(shown.startTime)} · ${timeRange(shown)}', style: text.titleSmall),
                   ],
                   if (next != null && !tight) ...[
@@ -645,15 +696,17 @@ class _InfoPanel extends StatelessWidget {
                     Text('Next: ${next.title.isEmpty ? '(untitled)' : next.title} · ${hhmm(next.startTime)}',
                         maxLines: 1, overflow: TextOverflow.ellipsis, style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant)),
                   ],
-                  if (shown != null && shown.desc.isNotEmpty) ...[
-                    const SizedBox(height: 8),
-                    Flexible(
-                      child: Text(shown.desc, overflow: TextOverflow.fade, style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant)),
-                    ),
-                  ] else
-                    const Spacer(),
-                  const SizedBox(height: 6),
-                  Text(hint, maxLines: 1, overflow: TextOverflow.ellipsis, style: text.labelLarge?.copyWith(color: scheme.tertiary)),
+                  if (!tiny) ...[
+                    if (shown != null && shown.desc.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Flexible(
+                        child: Text(shown.desc, overflow: TextOverflow.fade, style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant)),
+                      ),
+                    ] else
+                      const Spacer(),
+                    const SizedBox(height: 6),
+                    Text(hint, maxLines: 1, overflow: TextOverflow.ellipsis, style: text.labelLarge?.copyWith(color: scheme.tertiary)),
+                  ],
                 ],
               ),
       );

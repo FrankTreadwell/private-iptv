@@ -1,0 +1,107 @@
+import 'dart:io';
+
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
+
+import '../core/app_controller.dart';
+import '../core/gateway.dart';
+import '../core/m3u.dart';
+
+/// The only protocols mpv may open (enforcement layer 4, see [PlayerScreen]).
+const kMpvProtocolWhitelist = ['http', 'https', 'tcp', 'tls', 'crypto', 'httpproxy', 'data'];
+
+/// One mpv instance configured for VPN-only live TV.
+///
+/// The guide owns one and hands it to the full-screen player, so the channel
+/// playing in the preview carries on without reloading when you go full
+/// screen, and keeps playing in the preview when you come back.
+///
+/// Enforcement: the protocol whitelist, mpv's http-proxy set to the gateway,
+/// and callers only ever open gateway URLs (`Gateway.stream`).
+class LivePlayer {
+  static final bool _android = Platform.isAndroid;
+
+  final Player player = Player(
+    configuration: PlayerConfiguration(
+      protocolWhitelist: kMpvProtocolWhitelist,
+      // Phones/TVs have far less RAM than a PC; a smaller stream buffer is enough for live TV.
+      bufferSize: (_android ? 8 : 32) * 1024 * 1024,
+      logLevel: MPVLogLevel.error,
+    ),
+  );
+
+  /// Android: decode with MediaCodec straight onto the video surface
+  /// ("mediacodec_embed"). The default copies every decoded frame back and
+  /// re-renders it on the GPU, which stutters on TV chips at 1080p60.
+  late final VideoController video = VideoController(
+    player,
+    configuration: _android
+        ? const VideoControllerConfiguration(vo: 'mediacodec_embed', hwdec: 'mediacodec')
+        : const VideoControllerConfiguration(enableHardwareAcceleration: true),
+  );
+
+  /// The channel last opened (set before the stream starts).
+  Channel? current;
+
+  /// Completes once the mpv properties are set.
+  late final Future<void> ready = _configure();
+
+  /// True if [ch] is the open channel and it is playing or still loading.
+  bool isOn(Channel ch) => current?.url == ch.url && (player.state.playing || player.state.buffering);
+
+  Future<void> _configure() async {
+    final np = player.platform;
+    if (np is! NativePlayer) return;
+    final gw = AppController.instance.gateway;
+    final props = <String, String>{
+      'ytdl': 'no',
+      if (gw != null) 'http-proxy': gw.proxyUrl,
+      'network-timeout': '20',
+      'cache': 'yes',
+      'cache-secs': '20',
+      'demuxer-readahead-secs': '10',
+      'demuxer-max-bytes': _android ? '32MiB' : '64MiB',
+      'demuxer-max-back-bytes': _android ? '4MiB' : '16MiB',
+      'hls-bitrate': 'max',
+      'stream-lavf-o': 'reconnect=1,reconnect_streamed=1,reconnect_delay_max=5',
+      if (!_android) 'vd-lavc-threads': '0',
+      // Live TV: present frames on the audio clock and drop late ones
+      // instead of stalling, so a slow moment doesn't snowball into stutter.
+      'framedrop': 'vo',
+      // After running dry, refill 3 s before resuming (mpv default is 1 s),
+      // so a slow patch gives one short pause instead of constant stutter.
+      'cache-pause-wait': '3',
+      // Keep the stream cache in RAM; media_kit defaults to a disk cache,
+      // which is slow on TV flash storage.
+      'cache-on-disk': 'no',
+      // media_kit picks OpenSL ES, which reports its latency badly on TVs,
+      // leaving the sound out of step with the picture. AudioTrack reports
+      // exact playback timestamps (what mpv-android uses).
+      if (_android) 'ao': 'audiotrack,opensles',
+    };
+    for (final e in props.entries) {
+      try {
+        await np.setProperty(e.key, e.value);
+      } catch (_) {}
+    }
+  }
+
+  /// Opens [ch] from an already-built gateway URL.
+  Future<void> open(Channel ch, String gatewayUrl) async {
+    await ready;
+    final np = player.platform;
+    if (np is NativePlayer) {
+      await np.setProperty('user-agent', ch.userAgent ?? kPlayerUserAgent);
+      await np.setProperty('referrer', ch.referrer ?? '');
+    }
+    current = ch;
+    await player.open(Media(gatewayUrl));
+  }
+
+  Future<void> stop() async {
+    current = null;
+    await player.stop();
+  }
+
+  Future<void> dispose() => player.dispose();
+}

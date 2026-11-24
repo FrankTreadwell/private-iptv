@@ -9,13 +9,9 @@ import 'package:media_kit_video/media_kit_video.dart';
 import '../core/app_controller.dart';
 import '../core/device.dart';
 import '../core/epg.dart';
-import '../core/gateway.dart';
 import '../core/m3u.dart';
 import 'favorite_button.dart';
-
-/// The only protocols mpv may open (enforcement layer 4 below). Shared with
-/// the guide preview.
-const kMpvProtocolWhitelist = ['http', 'https', 'tcp', 'tls', 'crypto', 'httpproxy', 'data'];
+import 'live_player.dart';
 
 /// Plays channels strictly through the local VPN gateway.
 ///
@@ -29,9 +25,14 @@ const kMpvProtocolWhitelist = ['http', 'https', 'tcp', 'tls', 'crypto', 'httppro
 ///  5. The gateway only dials through the WireGuard netstack and returns 503
 ///     while the tunnel is unhealthy; this screen also stops playback.
 class PlayerScreen extends StatefulWidget {
-  const PlayerScreen({super.key, required this.channels, required this.startIndex});
+  const PlayerScreen({super.key, required this.channels, required this.startIndex, this.live});
   final List<Channel> channels;
   final int startIndex;
+
+  /// A player that may already be playing the channel (the guide's preview).
+  /// It's borrowed: playback carries on without reloading, and this screen
+  /// leaves it running when it closes. Without one, the screen makes its own.
+  final LivePlayer? live;
 
   @override
   State<PlayerScreen> createState() => _PlayerScreenState();
@@ -39,26 +40,11 @@ class PlayerScreen extends StatefulWidget {
 
 class _PlayerScreenState extends State<PlayerScreen> {
   final app = AppController.instance;
-  late final Player _player = Player(
-    configuration: PlayerConfiguration(
-      protocolWhitelist: kMpvProtocolWhitelist,
-      // Phones/TVs have far less RAM than a PC; a smaller stream buffer is enough for live TV.
-      bufferSize: (_android ? 8 : 32) * 1024 * 1024,
-      logLevel: MPVLogLevel.error,
-    ),
-  );
-
+  late final LivePlayer _live = widget.live ?? LivePlayer();
+  bool get _ownsPlayer => widget.live == null;
   static final bool _android = Platform.isAndroid;
-
-  /// Android: decode with MediaCodec straight onto the video surface
-  /// ("mediacodec_embed"). The default copies every decoded frame back and
-  /// re-renders it on the GPU, which stutters on TV chips at 1080p60.
-  late final VideoController _video = VideoController(
-    _player,
-    configuration: _android
-        ? const VideoControllerConfiguration(vo: 'mediacodec_embed', hwdec: 'mediacodec')
-        : const VideoControllerConfiguration(enableHardwareAcceleration: true),
-  );
+  Player get _player => _live.player;
+  VideoController get _video => _live.video;
   late int _index = widget.startIndex;
   bool _blocked = false;
   String? _err;
@@ -172,43 +158,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   Future<void> _init() async {
-    final np = _player.platform;
-    if (np is NativePlayer) {
-      final gw = app.gateway;
-      final props = <String, String>{
-        'ytdl': 'no',
-        if (gw != null) 'http-proxy': gw.proxyUrl,
-        'network-timeout': '20',
-        'cache': 'yes',
-        'cache-secs': '20',
-        'demuxer-readahead-secs': '10',
-        'demuxer-max-bytes': _android ? '32MiB' : '64MiB',
-        'demuxer-max-back-bytes': _android ? '4MiB' : '16MiB',
-        'hls-bitrate': 'max',
-        'stream-lavf-o': 'reconnect=1,reconnect_streamed=1,reconnect_delay_max=5',
-        if (!_android) 'vd-lavc-threads': '0',
-        // Live TV: present frames on the audio clock and drop late ones
-        // instead of stalling, so a slow moment doesn't snowball into stutter.
-        'framedrop': 'vo',
-        // After running dry, refill 3 s before resuming (mpv default is 1 s),
-        // so a slow patch gives one short pause instead of constant stutter.
-        'cache-pause-wait': '3',
-        // Keep the stream cache in RAM; media_kit defaults to a disk cache,
-        // which is slow on TV flash storage.
-        'cache-on-disk': 'no',
-        // media_kit picks OpenSL ES, which reports its latency badly on TVs,
-        // leaving the sound out of step with the picture. AudioTrack reports
-        // exact playback timestamps (what mpv-android uses).
-        if (_android) 'ao': 'audiotrack,opensles',
-      };
-      for (final e in props.entries) {
-        try {
-          await np.setProperty(e.key, e.value);
-        } catch (_) {}
-      }
-    }
+    await _live.ready; // mpv properties (gateway proxy, caches…), see LivePlayer
     await _applyAudioDelay();
     _ready = true;
+    // Handed over from the guide's preview already playing this channel:
+    // carry on instead of reloading.
+    if (app.vpnUp && _live.isOn(_ch)) return;
     await _play();
   }
 
@@ -240,12 +195,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _blocked = false;
       _err = null;
     });
-    final np = _player.platform;
-    if (np is NativePlayer) {
-      await np.setProperty('user-agent', _ch.userAgent ?? kPlayerUserAgent);
-      await np.setProperty('referrer', _ch.referrer ?? '');
-    }
-    await _player.open(Media(url));
+    await _live.open(_ch, url);
   }
 
   void _step(int d) {
@@ -322,7 +272,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _clock?.cancel();
     _statsTimer?.cancel();
     _focus.dispose();
-    _player.dispose();
+    if (_ownsPlayer) _live.dispose(); // a borrowed player keeps playing in the guide
     super.dispose();
   }
 
