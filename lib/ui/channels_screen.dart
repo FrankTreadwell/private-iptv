@@ -15,6 +15,7 @@ import 'player_screen.dart';
 import 'profile_picker_screen.dart';
 import 'settings_screen.dart';
 import 'setup_screen.dart';
+import 'sports_screen.dart';
 import 'sync_client_screen.dart';
 import 'sync_ui.dart';
 import 'vpn_badge.dart';
@@ -236,6 +237,12 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
         onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => GuideScreen(channels: _visible))),
       );
 
+  Widget _sportsButton() => IconButton(
+        tooltip: 'Sports today',
+        icon: const Icon(Icons.sports_football),
+        onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SportsScreen())),
+      );
+
   /// Phone: sync status; PC: settings.
   void _openSettingsOrSync() {
     if (!app.managedByPc) {
@@ -275,6 +282,7 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
           _favToggle(),
           if (!wide && groups.isNotEmpty) _groupsButton(groups),
           _guideButton(),
+          _sportsButton(),
           if (app.settings.needsProfilePick) _profileButton(),
           if (_showSettings)
             IconButton(
@@ -297,6 +305,7 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
           _favToggle(),
           if (groups.isNotEmpty) _groupsButton(groups),
           _guideButton(),
+          _sportsButton(),
           PopupMenuButton<String>(
             onSelected: (v) {
               switch (v) {

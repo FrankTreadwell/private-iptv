@@ -52,6 +52,39 @@ type EpgRequest struct {
 type epgProg struct {
 	start, stop int64
 	title, desc string
+	cats        string // "|"-joined <category> values, only for sports programmes
+	live        bool   // <live/>
+}
+
+// sportWords mark a sports <category> ("Sports", "Sports event", "Basketball"…).
+var sportWords = []string{
+	"sport", "football", "soccer", "basketball", "baseball", "hockey", "tennis", "golf", "boxing", "mma",
+	"wrestling", "racing", "motor", "cricket", "rugby", "olympic", "athletics", "cycling", "volleyball", "darts", "snooker",
+}
+
+// sportsCategories returns the categories joined by "|" if any of them is a
+// sports one, else "" (keeps the guide JSON small).
+func sportsCategories(cats []xmlText) string {
+	sporty := false
+	vals := make([]string, 0, len(cats))
+	for _, c := range cats {
+		v := strings.TrimSpace(c.Text)
+		if v == "" {
+			continue
+		}
+		vals = append(vals, v)
+		lv := strings.ToLower(v)
+		for _, w := range sportWords {
+			if strings.Contains(lv, w) {
+				sporty = true
+				break
+			}
+		}
+	}
+	if !sporty {
+		return ""
+	}
+	return truncRunes(strings.Join(vals, "|"), 120)
 }
 
 type EpgSourceResult struct {
@@ -232,8 +265,10 @@ type xmlProgramme struct {
 	Start   string    `xml:"start,attr"`
 	Stop    string    `xml:"stop,attr"`
 	Channel string    `xml:"channel,attr"`
-	Title   []xmlText `xml:"title"`
-	Desc    []xmlText `xml:"desc"`
+	Title    []xmlText `xml:"title"`
+	Desc     []xmlText `xml:"desc"`
+	Category []xmlText `xml:"category"`
+	Live     *struct{} `xml:"live"`
 }
 
 func newXMLTVDecoder(r io.Reader) *xml.Decoder {
@@ -310,6 +345,8 @@ func (b *epgBuilder) parse(r io.Reader, src string) (channels, programmes int, e
 			if len(p.Desc) > 0 {
 				ep.desc = truncRunes(strings.TrimSpace(p.Desc[0].Text), maxDescRunes)
 			}
+			ep.cats = sportsCategories(p.Category)
+			ep.live = p.Live != nil
 			b.out[i] = append(b.out[i], ep)
 			b.total++
 			programmes++
@@ -338,7 +375,16 @@ func (b *epgBuilder) json(sources []EpgSourceResult) string {
 	for i, ps := range b.out {
 		rows := make([][]any, len(ps))
 		for j, p := range ps {
-			rows[j] = []any{p.start, p.stop, p.title, p.desc}
+			// Optional 5th/6th fields (sports categories, live flag) only when
+			// set; older apps read just the first four.
+			switch {
+			case p.live:
+				rows[j] = []any{p.start, p.stop, p.title, p.desc, p.cats, 1}
+			case p.cats != "":
+				rows[j] = []any{p.start, p.stop, p.title, p.desc, p.cats}
+			default:
+				rows[j] = []any{p.start, p.stop, p.title, p.desc}
+			}
 		}
 		chans[i] = rows
 		n += len(ps)

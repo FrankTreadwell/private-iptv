@@ -3,11 +3,17 @@ import 'dart:convert';
 import 'm3u.dart';
 
 class Programme {
-  const Programme(this.start, this.stop, this.title, this.desc);
+  const Programme(this.start, this.stop, this.title, this.desc, {this.categories = '', this.live = false});
 
   /// Unix seconds.
   final int start, stop;
   final String title, desc;
+
+  /// "|"-joined XMLTV categories; the Go core only keeps them for sports.
+  final String categories;
+
+  /// XMLTV `<live/>`.
+  final bool live;
 
   DateTime get startTime => DateTime.fromMillisecondsSinceEpoch(start * 1000);
   DateTime get stopTime => DateTime.fromMillisecondsSinceEpoch(stop * 1000);
@@ -79,7 +85,15 @@ class Epg {
     final chans = <List<Programme>>[
       for (final rows in (j['channels'] as List))
         [
-          for (final r in (rows as List)) Programme((r[0] as num).toInt(), (r[1] as num).toInt(), r[2] as String, r[3] as String),
+          for (final r in (rows as List))
+            Programme(
+              (r[0] as num).toInt(),
+              (r[1] as num).toInt(),
+              r[2] as String,
+              r[3] as String,
+              categories: r.length > 4 ? r[4] as String : '',
+              live: r.length > 5 && r[5] == 1,
+            ),
         ],
     ];
     final map = (j['map'] as Map<String, dynamic>).map((k, v) => MapEntry(k, (v as num).toInt()));

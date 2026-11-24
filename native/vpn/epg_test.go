@@ -93,3 +93,35 @@ func TestEpgParseMatchAndFilter(t *testing.T) {
 		t.Error("unmatched channel present")
 	}
 }
+
+func TestEpgSportsCategoriesAndLive(t *testing.T) {
+	now := time.Now().UTC()
+	ts := func(d time.Duration) string { return now.Add(d).Format("20060102150405") + " +0000" }
+	xmltv := fmt.Sprintf(`<tv>
+ <channel id="espn.us"><display-name>ESPN</display-name></channel>
+ <programme start="%s" stop="%s" channel="espn.us"><title>NBA Basketball</title><category>Sports event</category><category>Basketball</category><live/></programme>
+ <programme start="%s" stop="%s" channel="espn.us"><title>Movie</title><category>Drama</category></programme>
+</tv>`, ts(0), ts(time.Hour), ts(time.Hour), ts(2*time.Hour))
+	b := newEpgBuilder(EpgRequest{Channels: []EpgChannelRef{{Key: "id:espn.us", ID: "espn.us", Name: "ESPN"}}})
+	if _, _, err := b.parse(strings.NewReader(xmltv), "src"); err != nil {
+		t.Fatal(err)
+	}
+	b.finish()
+	var out struct {
+		Channels [][][]any      `json:"channels"`
+		Map      map[string]int `json:"map"`
+	}
+	if err := json.Unmarshal([]byte(b.json(nil)), &out); err != nil {
+		t.Fatal(err)
+	}
+	rows := out.Channels[out.Map["id:espn.us"]]
+	if len(rows) != 2 {
+		t.Fatalf("rows = %v", rows)
+	}
+	if len(rows[0]) != 6 || rows[0][4] != "Sports event|Basketball" || rows[0][5] != float64(1) {
+		t.Errorf("sports row = %v", rows[0])
+	}
+	if len(rows[1]) != 4 {
+		t.Errorf("non-sports row should have 4 fields: %v", rows[1])
+	}
+}
