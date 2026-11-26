@@ -65,6 +65,11 @@ class Settings {
   /// Device-local: the profile in use on this device. Never synced.
   String activeProfileId = '';
 
+  /// Device-local: cities picked in Local stations (ids from locals.dart),
+  /// and how far around them to look, in miles. Each device picks its own.
+  List<String> localCities = [];
+  int localRadius = 30;
+
   /// The profile in use. If the chosen one was deleted, falls back to the
   /// most limited profile until the app has asked who is watching (see
   /// activeProfileMissing), never quietly to an admin.
@@ -185,6 +190,8 @@ class Settings {
     syncState = o.syncState;
     activeProfileId = o.activeProfileId;
     pendingFavOps = o.pendingFavOps;
+    localCities = o.localCities;
+    localRadius = o.localRadius;
   }
 
   /// What the PC sends to the phone: everything the user configures.
@@ -264,6 +271,8 @@ class SettingsStore {
         ..syncState = m['sync_state'] as String? ?? ''
         ..backupPayload = m['backup_payload'] as String? ?? ''
         ..activeProfileId = m['active_profile'] as String? ?? ''
+        ..localCities = (m['local_cities'] as List?)?.whereType<String>().toList() ?? []
+        ..localRadius = (m['local_radius'] as num?)?.toInt() ?? 30
         ..appliedFavOps = (m['fav_ops_applied'] as List?)?.whereType<String>().toList() ?? []
         ..pendingFavOps = FavOp.decodeAll(m['pending_fav_ops']);
     } catch (_) {
@@ -315,6 +324,8 @@ class SettingsStore {
       'profiles': [for (final p in s.profiles) p.toJson()],
       'favorites': s.profiles.firstWhere((p) => !p.restricted, orElse: () => s.profiles.first).favorites, // older versions
       'active_profile': s.activeProfileId,
+      if (s.localCities.isNotEmpty) 'local_cities': s.localCities,
+      if (s.localRadius != 30) 'local_radius': s.localRadius,
       if (s.appliedFavOps.isNotEmpty) 'fav_ops_applied': s.appliedFavOps,
       if (s.pendingFavOps.isNotEmpty) 'pending_fav_ops': [for (final op in s.pendingFavOps) op.toJson()],
       'guide_maps': s.guideMaps.map((k, v) => MapEntry(k, v.toJson())),

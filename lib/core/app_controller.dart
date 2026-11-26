@@ -233,6 +233,15 @@ class AppController extends ChangeNotifier {
     await SettingsStore.saveQuietly(settings); // device-local, nothing to publish
   }
 
+  /// Local stations: this device's cities and radius (device-local, any
+  /// device may change them, nothing is published).
+  Future<void> setLocalStations({List<String>? cities, int? radius}) async {
+    if (cities != null) settings.localCities = List.of(cities);
+    if (radius != null) settings.localRadius = radius;
+    notifyListeners();
+    await SettingsStore.saveQuietly(settings);
+  }
+
   /// PC admin: replaces the profile list (add / edit / delete).
   Future<void> saveProfiles(List<Profile> profiles) async {
     if (!canManage || profiles.isEmpty || !profiles.any((p) => !p.restricted)) return;

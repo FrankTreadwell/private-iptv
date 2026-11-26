@@ -16,6 +16,7 @@ import 'profile_picker_screen.dart';
 import 'route_rebuild.dart';
 import 'settings_screen.dart';
 import 'setup_screen.dart';
+import 'locals_screen.dart';
 import 'sports_screen.dart';
 import 'sync_client_screen.dart';
 import 'sync_ui.dart';
@@ -308,6 +309,12 @@ class _ChannelsScreenState extends State<ChannelsScreen> with RebuildWhenVisible
         onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SportsScreen())),
       );
 
+  Widget _localsButton() => IconButton(
+        tooltip: 'Local stations',
+        icon: const Icon(Icons.location_city),
+        onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const LocalsScreen())),
+      );
+
   /// Phone: sync status; PC: settings.
   void _openSettingsOrSync() {
     if (!app.managedByPc) {
@@ -348,6 +355,7 @@ class _ChannelsScreenState extends State<ChannelsScreen> with RebuildWhenVisible
           if (!wide && groups.isNotEmpty) _groupsButton(groups),
           _guideButton(),
           _sportsButton(),
+          _localsButton(),
           if (app.settings.needsProfilePick) _profileButton(),
           if (_showSettings)
             IconButton(
@@ -371,6 +379,7 @@ class _ChannelsScreenState extends State<ChannelsScreen> with RebuildWhenVisible
           if (groups.isNotEmpty) _groupsButton(groups),
           _guideButton(),
           _sportsButton(),
+          _localsButton(),
           PopupMenuButton<String>(
             onSelected: (v) {
               switch (v) {
