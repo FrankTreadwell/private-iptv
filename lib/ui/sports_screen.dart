@@ -5,11 +5,11 @@ import 'package:flutter/material.dart';
 
 import '../core/app_controller.dart';
 import '../core/device.dart';
-import '../core/epg.dart';
 import '../core/gateway.dart';
 import '../core/m3u.dart';
 import '../core/sports.dart';
 import 'player_screen.dart';
+import 'route_rebuild.dart';
 
 /// Sports hub: the day's games (from ESPN's scoreboard, through the VPN),
 /// each with the playlist channels it's on. Only channels the active profile
@@ -31,7 +31,7 @@ const _sportIcons = <String, IconData>{
   'Racing': Icons.sports_motorsports,
 };
 
-class _SportsScreenState extends State<SportsScreen> {
+class _SportsScreenState extends State<SportsScreen> with RebuildWhenVisible {
   final app = AppController.instance;
   int _day = 0; // days from today, -1…6
   String _sport = ''; // '' = all
@@ -40,11 +40,14 @@ class _SportsScreenState extends State<SportsScreen> {
   String? _error;
   Timer? _tick;
 
-  ChannelIndex? _idx;
-  List<Channel>? _idxFor;
-  GuideIndex? _guide;
-  (Epg?, int, List<Channel>?)? _guideFor;
-  int _favs = 0;
+  // Channel matching runs on a background isolate. Results are kept by game
+  // id, so the minute's score refresh reuses them instead of matching again.
+  final _matches = <int, Map<String, List<Channel>>>{}; // day -> game id -> channels
+  final _matchedFor = <int, Object>{}; // day -> what the matches were made from
+  final _matchGen = <int, int>{};
+  final _matching = <int>{};
+  List<Channel>? _keysFor;
+  ChannelKeys? _keys;
 
   @override
   void initState() {
@@ -53,7 +56,7 @@ class _SportsScreenState extends State<SportsScreen> {
     _load(0);
     // Live scores: refresh today's games every minute while open.
     _tick = Timer.periodic(const Duration(minutes: 1), (_) {
-      if (_day == 0 && mounted) _load(0, quiet: true);
+      if (_day == 0 && mounted && isOnTop) _load(0, quiet: true);
     });
   }
 
@@ -64,18 +67,17 @@ class _SportsScreenState extends State<SportsScreen> {
     super.dispose();
   }
 
+  /// What a day's matches depend on: the channels, the guide and favorites.
+  Object _matchKey() => (app.visiblePlaylist?.channels, app.epg, Object.hashAll(app.settings.favorites));
+
   void _onApp() {
     if (!mounted) return;
-    final favs = Object.hashAll(app.settings.favorites);
-    final changed = !identical(app.visiblePlaylist?.channels, _idxFor) || !identical(app.epg, _guideFor?.$1) || favs != _favs;
-    setState(() {
-      if (changed) {
-        for (final e in _games.entries) {
-          _match(e.key, e.value);
-        }
-      }
-    });
+    final key = _matchKey();
+    for (final day in _games.keys.toList()) {
+      if (_matchedFor[day] != key) _rematch(day);
+    }
     if (app.vpnUp && _error != null && !_games.containsKey(_day)) _load(_day);
+    rebuild();
   }
 
   DateTime _date(int offset) {
@@ -101,35 +103,64 @@ class _SportsScreenState extends State<SportsScreen> {
     });
     try {
       final games = await loadGames(_date(day), _fetch);
-      _match(day, games);
       if (!mounted) return;
-      setState(() {
+      // Reuse the channels already found for these games.
+      final known = _matches[day];
+      var missing = known == null || _matchedFor[day] != _matchKey();
+      for (final g in games) {
+        final m = known?[g.id];
+        if (m == null) {
+          missing = true;
+        } else {
+          g.channels = m;
+        }
+      }
+      rebuild(() {
         _games[day] = games;
         if (games.isEmpty && !quiet) _error = null;
       });
+      if (missing) _rematch(day);
     } catch (e) {
       if (mounted && !quiet) setState(() => _error = 'Couldn\'t load games: $e');
     } finally {
-      if (mounted) setState(() => _loading.remove(day));
+      if (mounted) rebuild(() => _loading.remove(day));
     }
   }
 
-  /// Attaches channels to [games], reusing the playlist/guide indexes.
-  void _match(int day, List<Game> games) {
+  /// Finds every game's channels on a background isolate.
+  Future<void> _rematch(int day) async {
+    final games = _games[day];
+    if (games == null) return;
+    final key = _matchKey();
+    _matchedFor[day] = key;
+    final gen = _matchGen[day] = (_matchGen[day] ?? 0) + 1;
     final channels = app.visiblePlaylist?.channels ?? const <Channel>[];
-    if (_idx == null || !identical(_idxFor, app.visiblePlaylist?.channels)) {
-      _idx = ChannelIndex(channels);
-      _idxFor = app.visiblePlaylist?.channels;
+    if (!identical(_keysFor, channels)) {
+      _keysFor = channels;
+      _keys = channelKeys(channels);
     }
-    final epg = app.epg;
-    final key = (epg, day, app.visiblePlaylist?.channels);
-    if (_guideFor != key) {
-      final d = _date(day);
-      _guide = epg == null ? null : GuideIndex(epg, channels, d.subtract(const Duration(hours: 3)), d.add(const Duration(hours: 30)));
-      _guideFor = key;
+    final d = _date(day);
+    final from = d.subtract(const Duration(hours: 3)).millisecondsSinceEpoch ~/ 1000;
+    final to = d.add(const Duration(hours: 30)).millisecondsSinceEpoch ~/ 1000;
+    rebuild(() => _matching.add(day));
+    try {
+      final res = await matchInBackground(games, _keys!, app.settings.favorites.toSet(), app.epg, from, to);
+      if (!mounted || _matchGen[day] != gen) return;
+      final m = <String, List<Channel>>{
+        for (var i = 0; i < games.length; i++) games[i].id: [for (final j in res[i]) channels[j]],
+      };
+      _matches[day] = m;
+      rebuild(() {
+        // Apply by id: the minute's refresh may have replaced the list meanwhile.
+        for (final g in _games[day] ?? const <Game>[]) {
+          if (m[g.id] case final cs?) g.channels = cs;
+        }
+      });
+    } catch (_) {
+      if (_matchGen[day] == gen) _matchedFor.remove(day); // try again on the next change
+    } finally {
+      if (mounted && _matchGen[day] == gen) rebuild(() => _matching.remove(day));
     }
-    _favs = Object.hashAll(app.settings.favorites);
-    matchChannels(games, _idx!, _guide, isFavorite: app.isFavorite);
   }
 
   void _pickDay(int d) {
@@ -199,6 +230,7 @@ class _SportsScreenState extends State<SportsScreen> {
     final done = shown.where((g) => g.state == GameState.post).toList();
     final pad = Device.isTv ? 28.0 : 16.0;
     final busy = _loading.contains(_day);
+    final matching = _matching.contains(_day);
 
     return Scaffold(
       appBar: AppBar(
@@ -206,7 +238,7 @@ class _SportsScreenState extends State<SportsScreen> {
         actions: [
           IconButton(tooltip: 'Refresh', icon: const Icon(Icons.refresh), onPressed: busy ? null : () => _load(_day)),
         ],
-        bottom: busy ? const PreferredSize(preferredSize: Size.fromHeight(2), child: LinearProgressIndicator()) : null,
+        bottom: busy || matching ? const PreferredSize(preferredSize: Size.fromHeight(2), child: LinearProgressIndicator()) : null,
       ),
       body: LayoutBuilder(builder: (context, box) {
         final w = box.maxWidth - 2 * pad;
@@ -215,55 +247,74 @@ class _SportsScreenState extends State<SportsScreen> {
             : w >= 900
                 ? 2
                 : 1;
-        final cardW = (w - (cols - 1) * 12) / cols;
-        Widget grid(List<Game> list, {bool focusFirst = false}) => Wrap(
-              spacing: 12,
-              runSpacing: 12,
-              children: [
-                for (var i = 0; i < list.length; i++)
-                  SizedBox(
-                    width: cardW,
-                    child: _GameCard(
-                      game: list[i],
-                      autofocus: focusFirst && i == 0 && Device.isTv,
-                      onPlay: _play,
-                      onMore: _allChannels,
-                      isFavorite: app.isFavorite,
-                    ),
-                  ),
-              ],
-            );
 
-        return ListView(
+        // Built lazily, one row of cards at a time: only what's on screen
+        // (and its logos) is built.
+        final items = <Widget Function()>[
+          () => _DayStrip(day: _day, dateOf: _date, onPick: _pickDay),
+          () => const SizedBox(height: 12),
+          if (sports.length > 1)
+            () => Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    ChoiceChip(label: const Text('All'), selected: _sport.isEmpty, onSelected: (_) => setState(() => _sport = '')),
+                    for (final s in sports)
+                      ChoiceChip(
+                        avatar: Icon(_sportIcons[s], size: 18),
+                        label: Text(s),
+                        selected: _sport == s,
+                        onSelected: (_) => setState(() => _sport = s),
+                      ),
+                  ],
+                ),
+        ];
+        void section(String title, List<Game> list, {bool live = false, bool focusFirst = false}) {
+          if (list.isEmpty) return;
+          items.add(() => _heading(title, list.length, live: live));
+          for (var r = 0; r * cols < list.length; r++) {
+            items.add(() => Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (var k = 0; k < cols; k++) ...[
+                        if (k > 0) const SizedBox(width: 12),
+                        Expanded(
+                          child: r * cols + k < list.length
+                              ? _GameCard(
+                                  game: list[r * cols + k],
+                                  autofocus: focusFirst && r == 0 && k == 0 && Device.isTv,
+                                  matching: matching,
+                                  onPlay: _play,
+                                  onMore: _allChannels,
+                                  isFavorite: app.isFavorite,
+                                )
+                              : const SizedBox.shrink(),
+                        ),
+                      ],
+                    ],
+                  ),
+                ));
+          }
+        }
+
+        if (games == null) {
+          items.add(() => _message(busy ? 'Loading games through the VPN…' : (_error ?? ''), busy));
+        } else if (shown.isEmpty) {
+          items.add(() => _message(_error ?? 'No games on this day.', false));
+        } else {
+          section('Live now', live, live: true, focusFirst: true);
+          section('Coming up', upcoming, focusFirst: live.isEmpty);
+          section('Final', done, focusFirst: live.isEmpty && upcoming.isEmpty);
+        }
+
+        return ListView.builder(
           padding: EdgeInsets.fromLTRB(pad, 8, pad, pad),
-          children: [
-            _DayStrip(day: _day, dateOf: _date, onPick: _pickDay),
-            const SizedBox(height: 12),
-            if (sports.length > 1)
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  ChoiceChip(label: const Text('All'), selected: _sport.isEmpty, onSelected: (_) => setState(() => _sport = '')),
-                  for (final s in sports)
-                    ChoiceChip(
-                      avatar: Icon(_sportIcons[s], size: 18),
-                      label: Text(s),
-                      selected: _sport == s,
-                      onSelected: (_) => setState(() => _sport = s),
-                    ),
-                ],
-              ),
-            if (games == null)
-              _message(busy ? 'Loading games through the VPN…' : (_error ?? ''), busy)
-            else if (shown.isEmpty)
-              _message(_error ?? 'No games on this day.', false)
-            else ...[
-              if (live.isNotEmpty) ...[_heading('Live now', live.length, live: true), grid(live, focusFirst: true)],
-              if (upcoming.isNotEmpty) ...[_heading('Coming up', upcoming.length), grid(upcoming, focusFirst: live.isEmpty)],
-              if (done.isNotEmpty) ...[_heading('Final', done.length), grid(done, focusFirst: live.isEmpty && upcoming.isEmpty)],
-            ],
-          ],
+          // A few rows beyond the screen, so the remote can move down into them.
+          cacheExtent: 600,
+          itemCount: items.length,
+          itemBuilder: (_, i) => items[i](),
         );
       }),
     );
@@ -352,8 +403,16 @@ class _DayStrip extends StatelessWidget {
 }
 
 class _GameCard extends StatelessWidget {
-  const _GameCard({required this.game, required this.onPlay, required this.onMore, required this.isFavorite, this.autofocus = false});
+  const _GameCard({
+    required this.game,
+    required this.onPlay,
+    required this.onMore,
+    required this.isFavorite,
+    this.autofocus = false,
+    this.matching = false,
+  });
   final Game game;
+  final bool matching; // channels are still being looked up
   final void Function(Game, int) onPlay;
   final void Function(Game) onMore;
   final bool Function(Channel) isFavorite;
@@ -384,7 +443,9 @@ class _GameCard extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         autofocus: autofocus,
-        onTap: noChannels
+        onTap: noChannels && matching
+            ? () {}
+            : noChannels
             ? () => ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No channel in your playlist was found for this game.')))
             : () => onPlay(g, 0),
         child: Ink(
@@ -425,7 +486,9 @@ class _GameCard extends StatelessWidget {
                 ] else
                   Text(g.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: text.titleLarge?.copyWith(color: white, fontWeight: FontWeight.w700)),
                 const SizedBox(height: 12),
-                if (noChannels)
+                if (noChannels && matching)
+                  Text('Finding your channels…', style: text.bodySmall?.copyWith(color: dim))
+                else if (noChannels)
                   Text(
                     g.networks.isEmpty ? 'Not found on your channels' : 'On ${g.networks.join(', ')} · not found on your channels',
                     maxLines: 1,

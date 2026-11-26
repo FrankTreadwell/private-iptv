@@ -50,7 +50,7 @@ void main() {
     expect(g.networks, ['ESPN']);
   });
 
-  test('matches channels: guide, event names and networks; folds copies; favorites, then US/UK first', () {
+  test('matches channels: guide, event names and networks; folds copies; favorites, then US/UK first', () async {
     final start = DateTime.now().add(const Duration(minutes: 30));
     final t = start.millisecondsSinceEpoch ~/ 1000;
     var i = 0;
@@ -94,6 +94,17 @@ void main() {
       'NBA 05: Lakers vs Celtics', // event channel
       'CA: ESPN', // network
     ]);
+
+    // The Sports screen's path: same result, computed on a background isolate.
+    final res = await matchInBackground(
+      games,
+      channelKeys(channels),
+      {fav.favKey},
+      epg,
+      day.subtract(const Duration(hours: 12)).millisecondsSinceEpoch ~/ 1000,
+      day.add(const Duration(hours: 12)).millisecondsSinceEpoch ~/ 1000,
+    );
+    expect(res.single.map((i) => channels[i]), games.single.channels);
   });
 
   test('loadGames works with a fetch that holds unsendable state (like the screen)', () async {

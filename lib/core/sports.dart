@@ -157,28 +157,41 @@ Game? _parseEvent(Map ev, League league) {
   );
 }
 
-/// Parses off the UI isolate. A separate function on purpose: a closure made
-/// inside [loadGames] would also capture [fetch] (and through it the screen's
-/// state), which can't be sent to another isolate.
-Future<List<Game>> _parseInIsolate(String body, League league) => Isolate.run(() => parseScoreboard(body, league));
+
+/// Parses every league's response in one background isolate. A top-level
+/// function on purpose: a closure made inside [loadGames] would also capture
+/// its `fetch` (and through it the screen's state), which can't be sent to
+/// another isolate.
+Future<List<List<Game>>> _parseAllInIsolate(List<(String, League)> bodies) => Isolate.run(() => [
+      for (final (body, league) in bodies)
+        () {
+          try {
+            return parseScoreboard(body, league);
+          } catch (_) {
+            return <Game>[];
+          }
+        }(),
+    ]);
 
 /// Loads every league's games for [day]. [fetch] gets a URL through the VPN
 /// (returns the body). Leagues that fail are left out; if every one fails,
 /// the first error is thrown so the screen can say why.
 Future<List<Game>> loadGames(DateTime day, Future<String> Function(String url) fetch) async {
   Object? firstError;
-  var failed = 0;
-  final results = await Future.wait(kLeagues.map((l) async {
+  final bodies = await Future.wait(kLeagues.map((l) async {
     try {
-      return await _parseInIsolate(await fetch(l.scoreboardUrl(day)), l);
+      return await fetch(l.scoreboardUrl(day));
     } catch (e) {
       firstError ??= e;
-      failed++;
-      return <Game>[];
+      return null;
     }
   }));
-  if (failed == kLeagues.length && firstError != null) throw firstError!;
-  final games = [for (final r in results) ...r];
+  final ok = <(String, League)>[
+    for (var i = 0; i < kLeagues.length; i++)
+      if (bodies[i] case final b?) (b, kLeagues[i]),
+  ];
+  if (ok.isEmpty && firstError != null) throw firstError!;
+  final games = [for (final r in await _parseAllInIsolate(ok)) ...r];
   games.sort((a, b) {
     final s = a.start.compareTo(b.start);
     return s != 0 ? s : a.title.compareTo(b.title);
@@ -194,44 +207,76 @@ final _usUk = RegExp(r'^\s*(us|usa|uk)\s*[:|\-]', caseSensitive: false);
 /// Channels that carry a network's name but not its live feed.
 final _notLive = RegExp(r'\b(replays?|24\s*/?\s*7|classics?|vault|encore|highlights|radio)\b', caseSensitive: false);
 
-/// Lowercase words, accents folded, quality tags dropped.
-List<String> _words(String s) {
-  const fold = {
-    'á': 'a',
-    'à': 'a',
-    'â': 'a',
-    'ä': 'a',
-    'ã': 'a',
-    'é': 'e',
-    'è': 'e',
-    'ê': 'e',
-    'ë': 'e',
-    'í': 'i',
-    'ï': 'i',
-    'ó': 'o',
-    'ö': 'o',
-    'ô': 'o',
-    'õ': 'o',
-    'ø': 'o',
-    'ú': 'u',
-    'ü': 'u',
-    'ñ': 'n',
-    'ç': 'c',
-    'ß': 'ss'
-  };
-  final b = StringBuffer();
-  for (final ch in s.toLowerCase().split('')) {
-    b.write(fold[ch] ?? ch);
+const _fold = {
+  'á': 'a',
+  'à': 'a',
+  'â': 'a',
+  'ä': 'a',
+  'ã': 'a',
+  'é': 'e',
+  'è': 'e',
+  'ê': 'e',
+  'ë': 'e',
+  'í': 'i',
+  'ï': 'i',
+  'ó': 'o',
+  'ö': 'o',
+  'ô': 'o',
+  'õ': 'o',
+  'ø': 'o',
+  'ú': 'u',
+  'ü': 'u',
+  'ñ': 'n',
+  'ç': 'c',
+  'ß': 'ss'
+};
+/// Lowercase words (a-z, 0-9, +), accents folded, as " w1 w2 " (" " when
+/// there are none). One pass over the text: this runs for every channel name
+/// and sports listing, so it's kept cheap.
+String _wordText(String s) {
+  final b = StringBuffer(' ');
+  var inWord = false;
+  void put(int c) {
+    if ((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 43) {
+      b.writeCharCode(c);
+      inWord = true;
+    } else if (inWord) {
+      b.write(' ');
+      inWord = false;
+    }
   }
-  return b.toString().split(RegExp(r'[^a-z0-9+]+')).where((w) => w.isNotEmpty).toList();
+
+  for (final r in s.runes) {
+    if (r < 128) {
+      put(r >= 65 && r <= 90 ? r + 32 : r);
+    } else {
+      final f = _fold[String.fromCharCode(r).toLowerCase()];
+      if (f == null) {
+        put(32);
+      } else {
+        for (final c in f.codeUnits) {
+          put(c);
+        }
+      }
+    }
+  }
+  if (inWord) b.write(' ');
+  return b.toString();
+}
+
+/// Lowercase words, accents folded.
+List<String> _words(String s) {
+  final t = _wordText(s).trim();
+  return t.isEmpty ? <String>[] : t.split(' ');
 }
 
 const _quality = {'hd', 'fhd', 'uhd', 'sd', '4k', 'hevc', 'h265', '1080p', '720p', '1080', '720', '60fps', '50fps', 'raw', 'backup', 'east', 'e'};
+final _prefixSep = RegExp(r'[:|]');
 
 /// A channel's name without its country prefix or quality tags, as words.
-List<String> _baseWords(Channel c) {
-  var n = c.name;
-  final i = n.indexOf(RegExp(r'[:|]'));
+List<String> _baseWords(String name) {
+  var n = name;
+  final i = n.indexOf(_prefixSep);
   if (i > 0 && i <= 8 && i < n.length - 1) n = n.substring(i + 1);
   final w = _words(n);
   while (w.isNotEmpty && _quality.contains(w.last)) {
@@ -262,91 +307,142 @@ const _networkAliases = <String, List<String>>{
   'sportsnet': ['sportsnet one', 'sn'],
 };
 
-/// Index of the playlist for matching, built once per playlist.
+final _eventRe = RegExp(r'\b(vs?|at|@|x)\b');
+
+/// Index of the playlist for matching, by channel position.
 class ChannelIndex {
-  ChannelIndex(this.channels) {
-    for (var i = 0; i < channels.length; i++) {
-      final c = channels[i];
-      if (_notLive.hasMatch(c.name)) continue;
-      final w = _baseWords(c);
-      if (w.isEmpty) continue;
-      (_byName[w.join(' ')] ??= []).add(c);
+  ChannelIndex(List<Channel> channels) : this.fromNames([for (final c in channels) c.name], channels);
+
+  ChannelIndex.fromNames(this.names, [this.channels = const []]) : base = List.filled(names.length, '') {
+    for (var i = 0; i < names.length; i++) {
+      final w = _baseWords(names[i]);
+      final key = w.join(' ');
+      base[i] = key;
+      if (key.isEmpty || _notLive.hasMatch(names[i])) continue;
+      (_byName[key] ??= []).add(i);
       // Event channels: "NBA 03: Lakers vs Celtics", "ESPN+ 12 - Arsenal v Spurs".
-      if (RegExp(r'\b(vs?|at|@|x)\b').hasMatch(w.join(' '))) _eventish.add((c, ' ${w.join(' ')} '));
-    }
-    for (var i = 0; i < channels.length; i++) {
-      _order[channels[i]] = i;
+      if (_eventRe.hasMatch(key)) {
+        final e = _eventText.length;
+        _eventIdx.add(i);
+        _eventText.add(' $key ');
+        for (final word in w.toSet()) {
+          (_eventsByWord[word] ??= []).add(e);
+        }
+      }
     }
   }
 
-  final List<Channel> channels;
-  final _byName = <String, List<Channel>>{};
-  final _eventish = <(Channel, String)>[];
-  final _order = <Channel, int>{};
+  final List<String> names;
 
-  List<Channel> byNetwork(String network) {
+  /// The channels themselves (empty in the background isolate).
+  final List<Channel> channels;
+
+  /// Each channel's name without prefix or quality tags (folds HD/SD copies).
+  final List<String> base;
+  final _byName = <String, List<int>>{};
+  final _eventIdx = <int>[];
+  final _eventText = <String>[];
+  final _eventsByWord = <String, List<int>>{};
+
+  List<int> byNetwork(String network) {
     final key = _words(network).join(' ');
-    final out = <Channel>[...?_byName[key]];
+    final out = <int>[...?_byName[key]];
     for (final a in _networkAliases[key] ?? const <String>[]) {
       out.addAll(_byName[a] ?? const []);
     }
     return out;
   }
-}
 
-/// Guide programmes that look like sport, for one day, built once per guide.
-class GuideIndex {
-  GuideIndex(Epg epg, List<Channel> channels, DateTime from, DateTime to) {
-    final f = from.millisecondsSinceEpoch ~/ 1000, t = to.millisecondsSinceEpoch ~/ 1000;
-    final seen = <String>{};
-    for (final c in channels) {
-      for (final p in epg.range(c, f, t)) {
-        if (p.categories.isEmpty && !_vsRe.hasMatch(p.title) && !_vsRe.hasMatch(p.desc)) continue;
-        final text = ' ${_words('${p.title} ${p.desc}').join(' ')} ';
-        if (seen.add('${c.url}@${p.start}')) _items.add((c, p, text));
-      }
+  /// Event channels whose name mentions both teams.
+  Iterable<int> events(List<String> away, List<String> home) sync* {
+    final cand = <int>{
+      for (final p in away) ...?_eventsByWord[p.trim().split(' ').first],
+    };
+    for (final e in cand) {
+      final text = _eventText[e];
+      if (away.any(text.contains) && home.any(text.contains)) yield _eventIdx[e];
     }
   }
+}
 
-  static final _vsRe = RegExp(r'\s(vs\.?|v|at|@)\s', caseSensitive: false);
-  final _items = <(Channel, Programme, String)>[];
+/// Guide listings that look like sport for one day window, by channel
+/// position, sorted by start.
+class GuideIndex {
+  GuideIndex(Epg epg, List<Channel> channels, DateTime from, DateTime to)
+      : this.fromParts(epg.keyMap, epg.sporty, [for (final c in channels) c.epgKey], from.millisecondsSinceEpoch ~/ 1000,
+            to.millisecondsSinceEpoch ~/ 1000);
+
+  GuideIndex.fromParts(Map<String, int> keyMap, List<List<Programme>> sporty, List<String> epgKeys, int from, int to) {
+    final texts = <int, List<(int, int, String)>>{}; // guide channel -> its listings, words prepared once
+    for (var i = 0; i < epgKeys.length; i++) {
+      final g = keyMap[epgKeys[i]];
+      if (g == null || sporty[g].isEmpty) continue;
+      final ls = texts[g] ??= [
+        for (final p in sporty[g])
+          if (p.stop > from && p.start < to) (p.start, p.stop, _wordText('${p.title} ${p.desc}')),
+      ];
+      for (final (s, e, t) in ls) {
+        _items.add((i, s, e, t));
+      }
+    }
+    _items.sort((a, b) => a.$2.compareTo(b.$2));
+  }
+
+  final _items = <(int ch, int start, int stop, String text)>[];
+
+  /// Listings starting within [lo, hi].
+  Iterable<(int, int, int, String)> startingBetween(int lo, int hi) sync* {
+    var a = 0, b = _items.length;
+    while (a < b) {
+      final m = (a + b) >> 1;
+      if (_items[m].$2 < lo) {
+        a = m + 1;
+      } else {
+        b = m;
+      }
+    }
+    for (var i = a; i < _items.length && _items[i].$2 <= hi; i++) {
+      yield _items[i];
+    }
+  }
 }
 
 /// The phrases a channel or listing must mention for a team: its short name
 /// ("Lakers") or full name ("Los Angeles Lakers").
 List<String> _teamPhrases(Team t) => {
-      ' ${_words(t.short).join(' ')} ',
-      ' ${_words(t.name).join(' ')} ',
-      if (t.location.isNotEmpty) ' ${_words(t.location).join(' ')} ',
+      _wordText(t.short),
+      _wordText(t.name),
+      if (t.location.isNotEmpty) _wordText(t.location),
     }.where((p) => p.trim().length >= 3).toList();
 
-bool _mentions(String text, Team t) => _teamPhrases(t).any(text.contains);
-
-/// Order: favorites, then US/UK channels, then the rest.
-int channelRank(Channel c, bool Function(Channel)? isFavorite) => isFavorite != null && isFavorite(c)
+int _rank(String name, bool fav) => fav
     ? 0
-    : _usUk.hasMatch(c.name)
+    : _usUk.hasMatch(name)
         ? 1
         : 2;
 
-/// Fills [Game.channels] for every game: channels the guide lists the game
-/// on, event channels named after it, and its TV networks. One per channel
-/// (HD/SD copies of the same channel are folded together), favorites first,
-/// then US/UK, then the rest.
-void matchChannels(List<Game> games, ChannelIndex idx, GuideIndex? guide, {bool Function(Channel)? isFavorite}) {
+/// Order: favorites, then US/UK channels, then the rest.
+int channelRank(Channel c, bool Function(Channel)? isFavorite) => _rank(c.name, isFavorite != null && isFavorite(c));
+
+/// For every game, the positions of the channels it's on: channels the guide
+/// lists the game on, event channels named after it, and its TV networks.
+/// One per channel (HD/SD copies of the same channel are folded together),
+/// favorites first, then US/UK, then the rest.
+List<List<int>> matchIndices(List<Game> games, ChannelIndex idx, GuideIndex? guide, bool Function(int) isFav) {
+  final out = <List<int>>[];
   for (final g in games) {
-    final strong = <Channel>[]; // guide listing or event channel: it's definitely on
-    final network = <Channel>[]; // the network ESPN lists
+    final strong = <int>[]; // guide listing or event channel: it's definitely on
+    final network = <int>[]; // the network ESPN lists
     if (g.isMatchup) {
-      for (final (c, text) in idx._eventish) {
-        if (_mentions(text, g.away!) && _mentions(text, g.home!)) strong.add(c);
-      }
-      if (guide != null) {
-        final s = g.start.millisecondsSinceEpoch ~/ 1000;
-        for (final (c, p, text) in guide._items) {
+      final away = _teamPhrases(g.away!), home = _teamPhrases(g.home!);
+      if (away.isNotEmpty && home.isNotEmpty) {
+        strong.addAll(idx.events(away, home));
+        if (guide != null) {
+          final s = g.start.millisecondsSinceEpoch ~/ 1000;
           // Listing starts within ~2 h of kick-off and overlaps the game.
-          if (p.start > s + 2 * 3600 || p.start < s - 2 * 3600 || p.stop <= s) continue;
-          if (_mentions(text, g.away!) && _mentions(text, g.home!)) strong.add(c);
+          for (final (c, _, stop, text) in guide.startingBetween(s - 2 * 3600, s + 2 * 3600)) {
+            if (stop > s && away.any(text.contains) && home.any(text.contains)) strong.add(c);
+          }
         }
       }
     }
@@ -354,16 +450,16 @@ void matchChannels(List<Game> games, ChannelIndex idx, GuideIndex? guide, {bool 
       network.addAll(idx.byNetwork(n));
     }
     // One entry per channel: fold "US: ESPN HD" / "US: ESPN FHD" / "US: ESPN".
-    final picked = <String, Channel>{};
-    final strength = <Channel, int>{};
-    void add(Channel c, int s) {
-      final region = _usUk.firstMatch(c.name)?.group(1)?.toLowerCase().replaceAll('usa', 'us') ?? '';
-      final key = '$region|${_baseWords(c).join(' ')}';
+    final picked = <String, int>{};
+    final strength = <int, int>{};
+    void add(int c, int s) {
+      final region = _usUk.firstMatch(idx.names[c])?.group(1)?.toLowerCase().replaceAll('usa', 'us') ?? '';
+      final key = '$region|${idx.base[c]}';
       final prev = picked[key];
       if (prev == null) {
         picked[key] = c;
         strength[c] = s;
-      } else if (isFavorite != null && isFavorite(c) && !isFavorite(prev)) {
+      } else if (prev != c && isFav(c) && !isFav(prev)) {
         picked[key] = c; // keep the one the user starred
         strength[c] = strength.remove(prev)!;
       }
@@ -375,14 +471,52 @@ void matchChannels(List<Game> games, ChannelIndex idx, GuideIndex? guide, {bool 
     for (final c in network) {
       add(c, 1);
     }
-    final list = picked.values.toList()
+    final rank = {for (final c in picked.values) c: _rank(idx.names[c], isFav(c))};
+    out.add(picked.values.toList()
       ..sort((a, b) {
-        var r = channelRank(a, isFavorite).compareTo(channelRank(b, isFavorite));
+        var r = rank[a]!.compareTo(rank[b]!);
         if (r != 0) return r;
         r = strength[a]!.compareTo(strength[b]!);
         if (r != 0) return r;
-        return (idx._order[a] ?? 0).compareTo(idx._order[b] ?? 0);
-      });
-    g.channels = list;
+        return a.compareTo(b);
+      }));
+  }
+  return out;
+}
+
+/// Fills [Game.channels] for every game (see [matchIndices]). Runs on the
+/// calling isolate; the Sports screen uses [matchInBackground].
+void matchChannels(List<Game> games, ChannelIndex idx, GuideIndex? guide, {bool Function(Channel)? isFavorite}) {
+  final cs = idx.channels;
+  final res = matchIndices(games, idx, guide, (i) => isFavorite != null && isFavorite(cs[i]));
+  for (var i = 0; i < games.length; i++) {
+    games[i].channels = [for (final j in res[i]) cs[j]];
   }
 }
+
+/// The playlist as plain lists for [matchInBackground]: strings cross to the
+/// isolate without being copied. Build once per playlist.
+typedef ChannelKeys = ({List<String> names, List<String> favKeys, List<String> epgKeys});
+
+ChannelKeys channelKeys(List<Channel> channels) => (
+      names: [for (final c in channels) c.name],
+      favKeys: [for (final c in channels) c.favKey],
+      epgKeys: [for (final c in channels) c.epgKey],
+    );
+
+/// [matchIndices] for [games] on a background isolate, including building
+/// the playlist and guide indexes. [from]/[to]: the guide window (unix s).
+Future<List<List<int>>> matchInBackground(List<Game> games, ChannelKeys keys, Set<String> favorites, Epg? epg, int from, int to) {
+  final keyMap = epg?.keyMap;
+  final sporty = epg?.sporty;
+  return _matchIsolate(games, keys, favorites, keyMap, sporty, from, to);
+}
+
+// Top-level so the isolate's closure captures only these arguments.
+Future<List<List<int>>> _matchIsolate(List<Game> games, ChannelKeys keys, Set<String> favorites, Map<String, int>? keyMap,
+        List<List<Programme>>? sporty, int from, int to) =>
+    Isolate.run(() {
+      final idx = ChannelIndex.fromNames(keys.names);
+      final guide = keyMap == null || sporty == null ? null : GuideIndex.fromParts(keyMap, sporty, keys.epgKeys, from, to);
+      return matchIndices(games, idx, guide, (i) => favorites.contains(keys.favKeys[i]));
+    });

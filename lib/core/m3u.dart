@@ -22,7 +22,8 @@ class Channel {
 
   /// Stable identity for favorites. Deliberately not the URL: stream URLs
   /// embed the IPTV password and change if it does.
-  String get favKey => '$name\u0001$tvgId';
+  /// Built once: it's looked up for every row, sort and favorite check.
+  late final String favKey = '$name\u0001$tvgId';
 }
 
 class Playlist {

@@ -293,18 +293,29 @@ class AppController extends ChangeNotifier {
   }
 
   /// Favorite channels from the current playlist, in the order they were added.
+  /// Cached: screens ask for it on every build, and building it walks the
+  /// whole playlist.
   List<Channel> get favoriteChannels {
     final pl = visiblePlaylist;
-    if (pl == null || settings.favorites.isEmpty) return const [];
+    final favs = settings.favorites;
+    if (pl == null || favs.isEmpty) return const [];
+    final key = (pl, favs, Object.hashAll(favs));
+    final c = _favCache;
+    if (c != null && c.$1 == key) return c.$2;
+    final want = favs.toSet();
     final byKey = <String, Channel>{};
     for (final c in pl.channels) {
-      byKey.putIfAbsent(c.favKey, () => c);
+      if (want.contains(c.favKey)) byKey.putIfAbsent(c.favKey, () => c);
     }
-    return [
-      for (final k in settings.favorites)
+    final out = List<Channel>.unmodifiable([
+      for (final k in favs)
         if (byKey[k] case final c?) c,
-    ];
+    ]);
+    _favCache = (key, out);
+    return out;
   }
+
+  ((Playlist, List<String>, int), List<Channel>)? _favCache;
 
   /// PC admin: the channels restricted profiles can see, in playlist order.
   /// With [profileId], only that profile's; otherwise every restricted

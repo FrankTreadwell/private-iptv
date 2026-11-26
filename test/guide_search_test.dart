@@ -5,7 +5,7 @@ import 'package:private_iptv/core/epg.dart';
 import 'package:private_iptv/core/m3u.dart';
 
 void main() {
-  test('searchGuide: title matches, copies folded, on now first, ended skipped', () {
+  test('searchGuide: title matches, copies folded, on now first, ended skipped', () async {
     final now = DateTime(2026, 11, 24, 20);
     final t = now.millisecondsSinceEpoch ~/ 1000;
     var i = 0;
@@ -40,5 +40,34 @@ void main() {
     expect(searchGuide(epg, [fox], 'SIMPSONS', t).single.programme.title, 'The Simpsons');
     expect(whenLabel(searchGuide(epg, [fox], 'simpsons', t).single.programme, now), startsWith('Wed '));
     expect(searchGuide(epg, [fox], '', t), isEmpty);
+
+    // Sliced version (used while typing): same hits; cancellable.
+    final chans = [espn, espnFhd, espnSame, fox];
+    final async = await searchGuideAsync(epg, chans, 'nba', t);
+    expect(async!.map((h) => (h.channel, h.programme)), hits.map((h) => (h.channel, h.programme)));
+    final many = [for (var k = 0; k < 5000; k++) Channel(index: k, name: 'C$k', url: 'http://x/$k', tvgId: 'fox')];
+    var cancel = false;
+    final f = searchGuideAsync(epg, [...many, ...chans], 'nba', t, cancelled: () => cancel);
+    cancel = true;
+    expect(await f, anyOf(isNull, isNotEmpty)); // stops early unless it finished in one slice
+  });
+
+  test('Epg picks out sports-like listings when built', () {
+    final epg = Epg.fromJson(jsonEncode({
+      'channels': [
+        [
+          [0, 10, 'Lakers at Celtics', ''],
+          [10, 20, 'News', ''],
+          [20, 30, 'Match', '', 'Sports'],
+        ],
+        [
+          [0, 10, 'Cartoons', ''],
+        ],
+      ],
+      'map': {'id:a': 0, 'id:b': 1},
+      'programmes': 4,
+    }));
+    expect(epg.sporty[0].map((p) => p.title), ['Lakers at Celtics', 'Match']);
+    expect(epg.sporty[1], isEmpty);
   });
 }

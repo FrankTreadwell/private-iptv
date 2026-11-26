@@ -5,6 +5,7 @@ import 'package:media_kit/media_kit.dart';
 
 import 'core/app_controller.dart';
 import 'core/device.dart';
+import 'ui/route_rebuild.dart';
 import 'ui/setup_screen.dart';
 import 'ui/sync_client_screen.dart';
 import 'ui/sync_ui.dart';
@@ -39,6 +40,7 @@ class PrivateIptvApp extends StatelessWidget {
       title: 'Private IPTV',
       debugShowCheckedModeBanner: false,
       navigatorKey: rootNavigatorKey,
+      navigatorObservers: [appRouteObserver],
       themeMode: ThemeMode.dark,
       darkTheme: ThemeData(
         useMaterial3: true,

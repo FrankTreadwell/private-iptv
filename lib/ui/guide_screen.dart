@@ -9,14 +9,15 @@ import '../core/epg.dart';
 import '../core/gateway.dart';
 import '../core/m3u.dart';
 import 'player_screen.dart';
+import 'route_rebuild.dart';
 import 'favorites_guide_screen.dart';
 import 'guide_preview.dart';
 import 'live_player.dart';
 import 'settings_screen.dart';
 
-/// Classic EPG grid: channel names on the left, a horizontally scrolling
-/// timeline on the right. Rows are virtualized; the name column, the grid and
-/// the time header scroll in lockstep.
+/// EPG grid: channel names on the left, the next 4 hours on the right (no
+/// sideways scrolling: the window always starts now and fits the screen).
+/// Rows are virtualized; the name column and the grid scroll in lockstep.
 class GuideScreen extends StatefulWidget {
   const GuideScreen({super.key, required this.channels});
   final List<Channel> channels;
@@ -26,31 +27,21 @@ class GuideScreen extends StatefulWidget {
 }
 
 const _headerH = 40.0;
-const _spanHours = 30;
+
+/// The grid shows now until 4 hours from now.
+const _windowMin = 240;
 
 /// Name column width for the available screen width.
 double _nameWFor(double w) => w < 600 ? 130.0 : 240.0;
 
-/// How many minutes of the timeline fit on screen at once. The zoom is set so
-/// this window fills the grid's width: about 2 hours on a PC or TV, less on a
-/// phone, so programme blocks stay wide enough to read.
-int _visibleMinFor(double gridW) => gridW < 500
-    ? 60
-    : gridW < 900
-        ? 90
-        : 120;
-
-class _GuideScreenState extends State<GuideScreen> {
+class _GuideScreenState extends State<GuideScreen> with RebuildWhenVisible {
   final app = AppController.instance;
   final _vNames = ScrollController();
   final _vGrid = ScrollController();
-  final _hHeader = ScrollController();
-  final _hGrid = ScrollController();
   bool _sync = false;
   bool _onlyWithGuide = false;
-  late int _origin; // unix seconds at the grid's left edge
+  int _origin = 0; // unix seconds at the grid's left edge (now), set in build
   double _ppm = 10.0; // pixels per minute; set from the screen width in build
-  bool _zoomSet = false;
   double _rowH = 84.0; // shorter on small screens (TV), set in build
   Timer? _tick;
 
@@ -74,16 +65,14 @@ class _GuideScreenState extends State<GuideScreen> {
   @override
   void initState() {
     super.initState();
-    final now = DateTime.now();
-    final floored = DateTime(now.year, now.month, now.day, now.hour, now.minute >= 30 ? 30 : 0);
-    _origin = floored.subtract(const Duration(hours: 1)).millisecondsSinceEpoch ~/ 1000;
     _link(_vNames, _vGrid);
     _link(_vGrid, _vNames);
-    _link(_hGrid, _hHeader);
-    _link(_hHeader, _hGrid);
     app.addListener(_onApp);
-    _tick = Timer.periodic(const Duration(seconds: 30), (_) => setState(() {}));
-    WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToNow());
+    // The window moves with the clock.
+    _tick = Timer.periodic(const Duration(seconds: 30), (_) {
+      _pruneNodes();
+      rebuild();
+    });
   }
 
   void _link(ScrollController from, ScrollController to) {
@@ -95,42 +84,36 @@ class _GuideScreenState extends State<GuideScreen> {
     });
   }
 
-  void _onApp() => setState(() {});
-
-  void _jumpToNow() {
-    if (!_hGrid.hasClients) return;
-    // Start at the current half hour (at most 15 min back), so the screen
-    // shows what's on now and the next hour or two.
-    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    final sinceSlot = now % 1800;
-    final x = _xFor(now - (sinceSlot < 900 ? sinceSlot : 900));
-    _hGrid.jumpTo(x.clamp(0.0, _hGrid.position.maxScrollExtent));
+  /// Rebuild only for app changes the guide shows.
+  Object? _appSig;
+  void _onApp() {
+    final sig = (app.epg, app.epgLoading, app.epgError, app.vpnUp, app.canManage);
+    if (sig == _appSig) return;
+    _appSig = sig;
+    rebuild();
   }
 
   double _xFor(int sec) => (sec - _origin) / 60 * _ppm;
 
-  /// Applies a new zoom (window resized / rotated) and keeps the same time at
-  /// the left edge.
-  void _setPpm(double ppm) {
-    if (!_zoomSet) {
-      _zoomSet = true; // first layout: _jumpToNow positions the grid
-      _ppm = ppm;
-      return;
-    }
-    if ((ppm - _ppm).abs() < 0.01) return;
-    final old = _ppm;
-    _ppm = ppm;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_hGrid.hasClients) return;
-      _hGrid.jumpTo((_hGrid.offset / old * ppm).clamp(0.0, _hGrid.position.maxScrollExtent));
+  /// Drops focus nodes of rows that scrolled away (rows make new ones).
+  void _pruneNodes() {
+    _nodes.removeWhere((_, n) {
+      if (n.context != null || n.hasFocus) return false;
+      n.dispose();
+      return true;
     });
   }
+
+  // Channels with guide data, cached (filtering every channel on each
+  // focus move is slow on a TV).
+  (List<Channel>, Epg)? _withGuideFor;
+  List<Channel> _withGuide = const [];
 
   @override
   void dispose() {
     app.removeListener(_onApp);
     _tick?.cancel();
-    for (final c in [_vNames, _vGrid, _hHeader, _hGrid]) {
+    for (final c in [_vNames, _vGrid]) {
       c.dispose();
     }
     for (final n in [..._nodes.values, ..._nameNodes.values]) {
@@ -243,14 +226,17 @@ class _GuideScreenState extends State<GuideScreen> {
   @override
   Widget build(BuildContext context) {
     final epg = app.epg;
-    final list = epg == null || !_onlyWithGuide ? widget.channels : widget.channels.where((c) => epg.forChannel(c).isNotEmpty).toList();
+    if (epg != null && _onlyWithGuide && _withGuideFor != (widget.channels, epg)) {
+      _withGuideFor = (widget.channels, epg);
+      _withGuide = widget.channels.where((c) => epg.forChannel(c).isNotEmpty).toList();
+    }
+    final list = epg == null || !_onlyWithGuide ? widget.channels : _withGuide;
     final scheme = Theme.of(context).colorScheme;
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('TV guide'),
         actions: [
-          IconButton(tooltip: 'Jump to now', icon: const Icon(Icons.schedule), onPressed: _jumpToNow),
           IconButton(
             tooltip: _onlyWithGuide ? 'Show all channels' : 'Only channels with guide data',
             icon: Icon(_onlyWithGuide ? Icons.filter_alt : Icons.filter_alt_outlined),
@@ -297,10 +283,9 @@ class _GuideScreenState extends State<GuideScreen> {
               final gridAreaW = side ? w - sideW - pad : w;
               final nameW = _nameWFor(gridAreaW);
               final gridW = (gridAreaW - nameW - 1).clamp(200.0, double.infinity);
-              _setPpm(gridW / _visibleMinFor(gridW));
-              final totalW = _spanHours * 60 * _ppm;
+              _ppm = gridW / _windowMin;
               final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-              final nowX = _xFor(nowSec);
+              _origin = nowSec - nowSec % 60;
               final compact = _rowH < 80;
               if (_withPreview && _selCh == null && list.isNotEmpty) _selCh = list.first;
               final preview = AspectRatio(
@@ -329,14 +314,7 @@ class _GuideScreenState extends State<GuideScreen> {
                       child: Row(
                         children: [
                           SizedBox(width: nameW),
-                          Expanded(
-                            child: SingleChildScrollView(
-                              controller: _hHeader,
-                              scrollDirection: Axis.horizontal,
-                              physics: const NeverScrollableScrollPhysics(),
-                              child: _TimeHeader(origin: _origin, width: totalW, nowX: nowX, ppm: _ppm),
-                            ),
-                          ),
+                          Expanded(child: ClipRect(child: _TimeHeader(origin: _origin, ppm: _ppm))),
                         ],
                       ),
                     ),
@@ -387,23 +365,16 @@ class _GuideScreenState extends State<GuideScreen> {
                               canRequestFocus: false,
                               skipTraversal: true,
                               onKeyEvent: (_, e) => _gridKey(e, list),
-                              child: Scrollbar(
-                                controller: _hGrid,
-                                child: SingleChildScrollView(
-                                  controller: _hGrid,
-                                  scrollDirection: Axis.horizontal,
-                                  child: SizedBox(
-                                    width: totalW,
-                                    child: ListView.builder(
+                              child: ListView.builder(
                                       controller: _vGrid,
                                       itemCount: list.length,
                                       itemExtent: _rowH,
-                                      itemBuilder: (_, i) => _GuideRow(
+                                      itemBuilder: (_, i) => RepaintBoundary(
+                                          child: _GuideRow(
                                         programmes: _rowProgrammes(list[i]),
                                         xFor: _xFor,
-                                        hScroll: _hGrid,
+                                        width: gridW,
                                         nowSec: nowSec,
-                                        nowX: nowX,
                                         compact: compact,
                                         rowSelected: identical(list[i], _selCh),
                                         selectedStart: _selProg?.start,
@@ -422,11 +393,8 @@ class _GuideScreenState extends State<GuideScreen> {
                                         },
                                         // TV: start with the first channel's current show focused.
                                         autofocusLive: i == 0 && Device.isTv,
-                                      ),
+                                      )),
                                     ),
-                                  ),
-                                ),
-                              ),
                             ),
                           ),
                         ],
@@ -481,7 +449,7 @@ class _GuideScreenState extends State<GuideScreen> {
   int? _cursor; // the time (unix s) the remote is "at"
   bool _vertical = false;
 
-  List<Programme> _rowProgrammes(Channel c) => app.epg?.range(c, _origin, _origin + _spanHours * 3600).toList(growable: false) ?? const [];
+  List<Programme> _rowProgrammes(Channel c) => app.epg?.range(c, _origin, _origin + _windowMin * 60).toList(growable: false) ?? const [];
 
   FocusNode _blockNode(int row, int start) => _nodes.putIfAbsent((row, start), FocusNode.new);
   FocusNode _nameNode(int row) => _nameNodes.putIfAbsent(row, FocusNode.new);
@@ -568,32 +536,37 @@ class _GuideScreenState extends State<GuideScreen> {
 }
 
 class _TimeHeader extends StatelessWidget {
-  const _TimeHeader({required this.origin, required this.width, required this.nowX, required this.ppm});
-  final int origin;
-  final double width, nowX, ppm;
+  const _TimeHeader({required this.origin, required this.ppm});
+  final int origin; // now
+  final double ppm;
 
   @override
   Widget build(BuildContext context) {
-    const slots = (_spanHours * 2);
     final style = Theme.of(context).textTheme.titleSmall;
+    final end = origin + _windowMin * 60;
+    // "Now", then every half hour (skipping one too close to "Now").
+    final first = (origin ~/ 1800 + 1) * 1800;
     return SizedBox(
-      width: width,
       height: _headerH,
       child: Stack(
         children: [
-          for (var i = 0; i < slots; i++)
-            Positioned(
-              left: i * 30 * ppm,
-              top: 0,
-              bottom: 0,
-              child: Padding(
-                padding: const EdgeInsets.only(left: 6),
-                child: Center(
-                  child: Text(hhmm(DateTime.fromMillisecondsSinceEpoch((origin + i * 1800) * 1000)), style: style),
+          Positioned(
+            left: 6,
+            top: 0,
+            bottom: 0,
+            child: Center(child: Text('Now', style: style?.copyWith(color: Colors.redAccent, fontWeight: FontWeight.w700))),
+          ),
+          for (var t = first; t < end - 15 * 60; t += 1800)
+            if (t - origin >= 20 * 60)
+              Positioned(
+                left: (t - origin) / 60 * ppm,
+                top: 0,
+                bottom: 0,
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: Center(child: Text(hhmm(DateTime.fromMillisecondsSinceEpoch(t * 1000)), style: style)),
                 ),
               ),
-            ),
-          Positioned(left: nowX - 1, top: 0, bottom: 0, child: Container(width: 2, color: Colors.redAccent)),
         ],
       ),
     );
@@ -718,9 +691,8 @@ class _GuideRow extends StatelessWidget {
   const _GuideRow({
     required this.programmes,
     required this.xFor,
-    required this.hScroll,
+    required this.width,
     required this.nowSec,
-    required this.nowX,
     required this.onTap,
     required this.onLongPress,
     required this.nodeFor,
@@ -732,11 +704,10 @@ class _GuideRow extends StatelessWidget {
   });
   final List<Programme> programmes;
   final double Function(int) xFor;
-  final ScrollController hScroll;
+  final double width; // the grid's width: the whole window
   final bool compact, rowSelected;
   final int? selectedStart; // null: the live show is the selected one
   final int nowSec;
-  final double nowX;
   final ValueChanged<Programme> onTap, onLongPress, onFocus;
   final FocusNode Function(Programme) nodeFor;
   final bool autofocusLive;
@@ -751,33 +722,30 @@ class _GuideRow extends StatelessWidget {
         children: [
           if (programmes.isEmpty)
             Positioned(
-              left: nowX + 8,
+              left: 8,
               top: 0,
               bottom: 0,
               child: Center(child: Text('No guide data', style: TextStyle(color: scheme.outline))),
             ),
           for (final p in programmes)
-            Positioned(
-              left: xFor(p.start).clamp(0.0, double.infinity),
-              width: (xFor(p.stop) - xFor(p.start).clamp(0.0, double.infinity)).clamp(2.0, double.infinity),
-              top: 3,
-              bottom: 3,
-              child: _Block(
-                p: p,
-                left: xFor(p.start).clamp(0.0, double.infinity),
-                width: (xFor(p.stop) - xFor(p.start).clamp(0.0, double.infinity)).clamp(2.0, double.infinity),
-                hScroll: hScroll,
-                live: p.start <= nowSec && nowSec < p.stop,
-                compact: compact,
-                selected: rowSelected && (selectedStart == null ? p.start <= nowSec && nowSec < p.stop : p.start == selectedStart),
-                autofocus: autofocusLive && p.start <= nowSec && nowSec < p.stop,
-                onTap: () => onTap(p),
-                onLongPress: () => onLongPress(p),
-                focusNode: nodeFor(p),
-                onFocus: () => onFocus(p),
+            if (xFor(p.start).clamp(0.0, width) case final left)
+              Positioned(
+                left: left,
+                width: (xFor(p.stop).clamp(0.0, width) - left).clamp(2.0, double.infinity),
+                top: 3,
+                bottom: 3,
+                child: _Block(
+                  p: p,
+                  live: p.start <= nowSec && nowSec < p.stop,
+                  compact: compact,
+                  selected: rowSelected && (selectedStart == null ? p.start <= nowSec && nowSec < p.stop : p.start == selectedStart),
+                  autofocus: autofocusLive && p.start <= nowSec && nowSec < p.stop,
+                  onTap: () => onTap(p),
+                  onLongPress: () => onLongPress(p),
+                  focusNode: nodeFor(p),
+                  onFocus: () => onFocus(p),
+                ),
               ),
-            ),
-          Positioned(left: nowX - 1, top: 0, bottom: 0, child: IgnorePointer(child: Container(width: 2, color: Colors.redAccent))),
         ],
       ),
     );
@@ -787,9 +755,6 @@ class _GuideRow extends StatelessWidget {
 class _Block extends StatelessWidget {
   const _Block({
     required this.p,
-    required this.left,
-    required this.width,
-    required this.hScroll,
     required this.live,
     required this.compact,
     required this.selected,
@@ -800,8 +765,6 @@ class _Block extends StatelessWidget {
     this.autofocus = false,
   });
   final Programme p;
-  final double left, width; // the block's position in the timeline
-  final ScrollController hScroll;
   final bool live, compact, selected, autofocus;
   final VoidCallback onTap, onLongPress, onFocus;
   final FocusNode focusNode;
@@ -830,16 +793,7 @@ class _Block extends StatelessWidget {
           },
           onTap: onTap,
           onLongPress: onLongPress,
-          // A show that started before the visible left edge keeps its text
-          // pinned to that edge, so the title stays readable.
-          child: ListenableBuilder(
-            listenable: hScroll,
-            builder: (context, child) {
-              final offset = hScroll.hasClients ? hScroll.offset : 0.0;
-              final shift = (offset - left).clamp(0.0, (width - 80).clamp(0.0, double.infinity));
-              return Padding(padding: EdgeInsets.only(left: shift), child: child);
-            },
-            child: Padding(
+          child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -853,7 +807,6 @@ class _Block extends StatelessWidget {
                   Text(timeRange(p), maxLines: 1, overflow: TextOverflow.clip, style: Theme.of(context).textTheme.bodyMedium),
                 ],
               ),
-            ),
           ),
         ),
       ),

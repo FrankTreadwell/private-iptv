@@ -29,14 +29,33 @@ class EpgSource {
   final int channels, programmes;
 }
 
+/// " vs ", " v ", " at ", " @ ": a listing that names two sides.
+final _vsRe = RegExp(r'\s(vs\.?|v|at|@)\s', caseSensitive: false);
+
+/// A listing that looks like a sports event (for the Sports hub).
+bool isSportyProgramme(Programme p) => p.categories.isNotEmpty || _vsRe.hasMatch(p.title) || _vsRe.hasMatch(p.desc);
+
 class Epg {
-  Epg(this._channels, this._map, this.programmes, this.sources) : loadedAt = DateTime.now();
+  /// Built where the guide is decoded (a background isolate), so the sports
+  /// listings are picked out there and not on the UI thread.
+  Epg(this._channels, this._map, this.programmes, this.sources)
+      : loadedAt = DateTime.now(),
+        sporty = [
+          for (final ps in _channels)
+            if (ps.any(isSportyProgramme)) [for (final p in ps) if (isSportyProgramme(p)) p] else const <Programme>[],
+        ];
 
   final List<List<Programme>> _channels;
   final Map<String, int> _map;
   final int programmes;
   final List<EpgSource> sources;
   final DateTime loadedAt;
+
+  /// Per guide channel (same order as the guide), its sports-like listings.
+  final List<List<Programme>> sporty;
+
+  /// EPG key -> guide channel index (see [sporty]).
+  Map<String, int> get keyMap => _map;
 
   int get matchedChannels => _map.length;
 
@@ -136,27 +155,66 @@ typedef GuideHit = ({Channel channel, Programme programme});
 /// channel (same guide, or same name apart from HD/FHD/4K) give one hit,
 /// on the first such channel in [channels]. On now first, then by start.
 List<GuideHit> searchGuide(Epg epg, List<Channel> channels, String query, int nowSec, {int limit = 200}) {
-  final q = query.trim().toLowerCase();
-  if (q.isEmpty) return const [];
-  final seenKeys = <String>{};
-  final seen = <String>{};
-  final hits = <GuideHit>[];
-  for (final c in channels) {
-    if (!seenKeys.add(c.epgKey)) continue;
-    final base = _copyBase(c.name);
-    for (final p in epg.range(c, nowSec, 1 << 40)) {
-      if (p.title.toLowerCase().contains(q) && seen.add('$base\u0000${p.start}\u0000${p.title}')) {
-        hits.add((channel: c, programme: p));
+  final s = _GuideSearch(epg, channels, query, nowSec);
+  if (s.q.isEmpty) return const [];
+  s.run(null);
+  return s.result(limit);
+}
+
+/// [searchGuide] in slices of a few milliseconds, letting frames render in
+/// between, so typing on a slow TV stays smooth. Returns null if [cancelled]
+/// turns true (a newer search started).
+Future<List<GuideHit>?> searchGuideAsync(Epg epg, List<Channel> channels, String query, int nowSec,
+    {int limit = 200, bool Function()? cancelled}) async {
+  final s = _GuideSearch(epg, channels, query, nowSec);
+  if (s.q.isEmpty) return const [];
+  while (!s.done) {
+    s.run(Stopwatch()..start());
+    if (s.done) break;
+    await Future<void>.delayed(Duration.zero);
+    if (cancelled?.call() ?? false) return null;
+  }
+  return s.result(limit);
+}
+
+class _GuideSearch {
+  _GuideSearch(this.epg, this.channels, String query, this.nowSec) : q = query.trim().toLowerCase();
+  final Epg epg;
+  final List<Channel> channels;
+  final String q;
+  final int nowSec;
+  final _seenKeys = <String>{};
+  final _seen = <String>{};
+  final _hits = <GuideHit>[];
+  int _i = 0;
+
+  bool get done => _i >= channels.length;
+
+  /// Searches channels until done, or (with [sw]) for about 6 ms.
+  void run(Stopwatch? sw) {
+    while (_i < channels.length) {
+      final c = channels[_i++];
+      if (_seenKeys.add(c.epgKey)) {
+        String? base;
+        for (final p in epg.range(c, nowSec, 1 << 40)) {
+          if (p.title.toLowerCase().contains(q) && _seen.add('${base ??= _copyBase(c.name)}\u0000${p.start}\u0000${p.title}')) {
+            _hits.add((channel: c, programme: p));
+          }
+        }
       }
+      if (sw != null && (_i & 63) == 0 && sw.elapsedMicroseconds > 6000) return;
     }
   }
-  bool live(Programme p) => p.start <= nowSec;
-  hits.sort((a, b) {
-    final la = live(a.programme), lb = live(b.programme);
-    if (la != lb) return la ? -1 : 1;
-    return a.programme.start.compareTo(b.programme.start);
-  });
-  return hits.length > limit ? hits.sublist(0, limit) : hits;
+
+  List<GuideHit> result(int limit) {
+    bool live(Programme p) => p.start <= nowSec;
+    _hits.sort((a, b) {
+      final la = live(a.programme), lb = live(b.programme);
+      if (la != lb) return la ? -1 : 1;
+      return a.programme.start.compareTo(b.programme.start);
+    });
+    return _hits.length > limit ? _hits.sublist(0, limit) : _hits;
+  }
 }
 
 final _quality = RegExp(r'\b(uhd|fhd|hd|sd|4k|hevc|h265|raw|backup|\d{3,4}p)\b|[^a-z0-9 ]', caseSensitive: false);

@@ -13,6 +13,7 @@ import 'favorite_button.dart';
 import 'guide_screen.dart';
 import 'player_screen.dart';
 import 'profile_picker_screen.dart';
+import 'route_rebuild.dart';
 import 'settings_screen.dart';
 import 'setup_screen.dart';
 import 'sports_screen.dart';
@@ -53,7 +54,7 @@ class ChannelsScreen extends StatefulWidget {
   State<ChannelsScreen> createState() => _ChannelsScreenState();
 }
 
-class _ChannelsScreenState extends State<ChannelsScreen> {
+class _ChannelsScreenState extends State<ChannelsScreen> with RebuildWhenVisible {
   final app = AppController.instance;
   final _search = TextEditingController();
   Timer? _debounce;
@@ -80,7 +81,7 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
       });
     }
     _minute = Timer.periodic(const Duration(minutes: 1), (_) {
-      if (mounted && app.epg != null) setState(() {});
+      if (app.epg != null) rebuild();
     });
   }
 
@@ -111,40 +112,77 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
     if (_isSpecial(_group) && _group != _favGroup && !_specialGroups(app).any((s) => s.$1 == _group)) {
       _group = _allGroups; // switched to a restricted profile, or the profile was deleted
     }
-    if (pl != _filteredFrom || _isSpecial(_group) || (_query.isNotEmpty && app.epg != _searchedEpg)) _refilter();
-    if (mounted) setState(() {});
+    _refilter(); // cheap when nothing it depends on changed
+    rebuild();
   }
 
+  /// Recomputes the list and starts the guide search, each only if what it
+  /// depends on changed.
   void _refilter() {
     final pl = app.visiblePlaylist;
     _filteredFrom = pl;
-    _searchedEpg = app.epg;
-    _guideHits = const [];
     if (pl == null) {
       _visible = const [];
+      _filterScope = null;
+      _startGuideSearch(const [], '');
       return;
     }
     final q = _query.toLowerCase();
-    final g = _group;
-    // The channels of the selected group, before the search.
-    final List<Channel> scope;
+    final scope = _scopeOf(pl, _group);
+    if (!identical(scope, _filterScope) || q != _filterQuery) {
+      _filterScope = scope;
+      _filterQuery = q;
+      _visible = q.isEmpty ? scope : [for (final c in scope) if (c.searchKey.contains(q)) c];
+    }
+    _startGuideSearch(scope, q);
+  }
+
+  List<Channel>? _filterScope;
+  String _filterQuery = '';
+  (Playlist, String)? _groupScopeFor;
+  List<Channel> _groupScope = const [];
+
+  /// The channels of the selected group, before the search (same list
+  /// object until something changes).
+  List<Channel> _scopeOf(Playlist pl, String g) {
     if (_isSpecial(g)) {
-      scope = g == _favGroup
+      return g == _favGroup
           ? app.favoriteChannels
           : app.restrictedProfileChannels(profileId: g == _profilesGroup ? null : g.substring(_profilePrefix.length));
-    } else {
-      scope = g == _allGroups ? pl.channels : [for (final c in pl.channels) if (c.group == g) c];
     }
-    _visible = q.isEmpty ? scope : [for (final c in scope) if (c.searchKey.contains(q)) c];
-    final epg = app.epg;
-    if (epg != null && q.length >= 2) {
-      _guideHits = searchGuide(epg, scope, q, DateTime.now().millisecondsSinceEpoch ~/ 1000);
+    if (g == _allGroups) return pl.channels;
+    if (_groupScopeFor != (pl, g)) {
+      _groupScopeFor = (pl, g);
+      _groupScope = [for (final c in pl.channels) if (c.group == g) c];
     }
+    return _groupScope;
   }
 
   /// Programmes in the guide matching the search (shown after the channels).
   List<GuideHit> _guideHits = const [];
-  Epg? _searchedEpg;
+  (String, List<Channel>, Epg)? _searchedFor;
+  int _searchGen = 0;
+
+  /// Guide search runs in short slices between frames (see searchGuideAsync);
+  /// a newer search cancels an older one.
+  void _startGuideSearch(List<Channel> scope, String q) {
+    final epg = app.epg;
+    if (epg == null || q.length < 2) {
+      _searchGen++;
+      _searchedFor = null;
+      _guideHits = const [];
+      return;
+    }
+    final key = (q, scope, epg);
+    if (_searchedFor == key) return; // already done, or running
+    _searchedFor = key;
+    final gen = ++_searchGen;
+    searchGuideAsync(epg, scope, q, DateTime.now().millisecondsSinceEpoch ~/ 1000, cancelled: () => gen != _searchGen || !mounted)
+        .then((hits) {
+      if (hits == null || gen != _searchGen || !mounted) return;
+      rebuild(() => _guideHits = hits);
+    });
+  }
 
   void _onSearch(String v) {
     _debounce?.cancel();
