@@ -1,10 +1,12 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 
 import 'core/app_controller.dart';
 import 'core/device.dart';
+import 'ui/live_player.dart';
 import 'ui/route_rebuild.dart';
 import 'ui/setup_screen.dart';
 import 'ui/sync_client_screen.dart';
@@ -27,6 +29,36 @@ Future<void> main() async {
       ..maximumSize = 400;
   }
   await AppController.instance.init();
+  if (Platform.isWindows) {
+    // Closing the window sends the app to the tray (windows/runner/flutter_window.cpp);
+    // it keeps running so the phone and TV keep syncing. Stop video meanwhile.
+    const window = MethodChannel('private_iptv/window');
+    var hidden = false;
+    window.setMethodCallHandler((call) async {
+      if (call.method == 'hidden') {
+        hidden = true;
+        await LivePlayer.stopAllForTray();
+      }
+      if (call.method == 'shown') {
+        hidden = false;
+        await LivePlayer.resumeAfterTray();
+      }
+    });
+    // A new phone/TV asking to pair needs the PC's approval: say so from the
+    // tray, since the approval dialog is in the hidden window.
+    final sync = AppController.instance.pcSync;
+    var asked = <String>{};
+    sync?.addListener(() {
+      final now = {for (final d in sync.pending) d.pub};
+      final fresh = sync.pending.where((d) => !asked.contains(d.pub)).toList();
+      asked = now;
+      if (!hidden || fresh.isEmpty) return;
+      window.invokeMethod('notify', {
+        'title': 'A device wants to sync',
+        'text': '${fresh.first.name} is asking for your settings. Click to open Private IPTV and approve it.',
+      }).catchError((_) {});
+    });
+  }
   runApp(const PrivateIptvApp());
 }
 

@@ -19,7 +19,42 @@ const kMpvProtocolWhitelist = ['http', 'https', 'tcp', 'tls', 'crypto', 'httppro
 /// Enforcement: the protocol whitelist, mpv's http-proxy set to the gateway,
 /// and callers only ever open gateway URLs (`Gateway.stream`).
 class LivePlayer {
+  LivePlayer() {
+    _all.add(this);
+  }
+
   static final bool _android = Platform.isAndroid;
+
+  /// Every player not yet disposed (the guide preview, full-screen players).
+  static final _all = <LivePlayer>{};
+
+  /// Set while the window is in the tray, for players that were playing.
+  bool _resumeOnShow = false;
+
+  /// Windows: the window went to the tray. The app keeps running for sync,
+  /// but nobody is watching, so stop streaming.
+  static Future<void> stopAllForTray() async {
+    for (final p in _all.toList()) {
+      if (p.current == null || !(p.player.state.playing || p.player.state.buffering)) continue;
+      p._resumeOnShow = true;
+      await p.player.stop(); // keeps [current] so it can come back
+    }
+  }
+
+  /// The window is back: reopen what was playing, live (not a stale pause).
+  static Future<void> resumeAfterTray() async {
+    final app = AppController.instance;
+    for (final p in _all.toList()) {
+      final ch = p.current;
+      if (!p._resumeOnShow || ch == null) continue;
+      p._resumeOnShow = false;
+      final gw = app.gateway;
+      if (!app.vpnUp || gw == null) continue; // the player screens show "blocked"
+      try {
+        await p.open(ch, gw.stream(ch.url));
+      } catch (_) {}
+    }
+  }
 
   final Player player = Player(
     configuration: PlayerConfiguration(
@@ -100,8 +135,12 @@ class LivePlayer {
 
   Future<void> stop() async {
     current = null;
+    _resumeOnShow = false;
     await player.stop();
   }
 
-  Future<void> dispose() => player.dispose();
+  Future<void> dispose() {
+    _all.remove(this);
+    return player.dispose();
+  }
 }
