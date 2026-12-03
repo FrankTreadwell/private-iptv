@@ -20,6 +20,7 @@ import 'locals_screen.dart';
 import 'sports_screen.dart';
 import 'sync_client_screen.dart';
 import 'sync_ui.dart';
+import 'update_banner.dart';
 import 'vpn_badge.dart';
 
 const _allGroups = '';
@@ -456,6 +457,7 @@ class _ChannelsScreenState extends State<ChannelsScreen> with RebuildWhenVisible
                 actions: [TextButton(onPressed: _logout, child: const Text('Back to setup'))],
               ),
             const SaveErrorBanner(),
+            const UpdateBanner(),
             if (app.busy) const LinearProgressIndicator(),
             Expanded(
               child: Row(

@@ -1,0 +1,130 @@
+# Builds Windows + Android and publishes them as a GitHub release.
+# The apps check releases/latest/download/latest.json and update themselves
+# (lib/core/updater.dart), so asset names here must match that file.
+#
+# Start a release with:  .\tool\release.ps1 1.2.0   (tags v1.2.0 and pushes)
+# or from the Actions tab (Run workflow, enter the version).
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release, e.g. 1.2.0 (tagged v1.2.0 on the selected commit)'
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      INPUT_VERSION: ${{ inputs.version }}
+      ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out the version
+        id: v
+        shell: pwsh
+        run: |
+          $v = if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { $env:INPUT_VERSION } else { $env:GITHUB_REF_NAME }
+          $v = $v.Trim().TrimStart('v')
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "Version must look like 1.2.3 (got '$v')" }
+          # Android versionCode must keep growing; the run number always does.
+          $build = 100 + [int]$env:GITHUB_RUN_NUMBER
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "build=$build" >> $env:GITHUB_OUTPUT
+          Write-Host "Releasing $v (build $build)"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache-dependency-path: native/go.sum
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+
+      - name: Make sure gcc (mingw-w64) is available
+        shell: pwsh
+        run: |
+          if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
+            if (Test-Path C:\mingw64\bin\gcc.exe) { 'C:\mingw64\bin' >> $env:GITHUB_PATH }
+            else { choco install mingw -y --no-progress; 'C:\ProgramData\mingw64\mingw64\bin' >> $env:GITHUB_PATH }
+          }
+
+      # Phones and TVs only accept an update signed with the same key as the
+      # installed app. The secret holds that keystore (base64); without it the
+      # APKs would be signed with the runner's throwaway debug key.
+      - name: Restore the Android signing key
+        shell: pwsh
+        run: |
+          if (-not $env:ANDROID_KEYSTORE_B64) { throw 'Secret ANDROID_KEYSTORE_B64 is not set (see README, Releases).' }
+          $dir = Join-Path $env:USERPROFILE '.android'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          [IO.File]::WriteAllBytes((Join-Path $dir 'debug.keystore'), [Convert]::FromBase64String($env:ANDROID_KEYSTORE_B64))
+
+      - name: Build the Go core
+        shell: pwsh
+        run: |
+          $env:ANDROID_NDK_HOME = $env:ANDROID_NDK_LATEST_HOME
+          .\tool\build_native.ps1 -Abis arm64-v8a,armeabi-v7a
+
+      - name: Tests
+        shell: pwsh
+        run: |
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) { throw 'flutter pub get failed' }
+          flutter test
+          if ($LASTEXITCODE -ne 0) { throw 'flutter test failed' }
+          Push-Location native; go test ./...; $code = $LASTEXITCODE; Pop-Location
+          if ($code -ne 0) { throw 'go test failed' }
+
+      - name: Build Windows
+        shell: pwsh
+        run: flutter build windows --release --build-name ${{ steps.v.outputs.version }} --build-number ${{ steps.v.outputs.build }} --dart-define=APP_VERSION=${{ steps.v.outputs.version }}
+
+      - name: Build Android
+        shell: pwsh
+        run: flutter build apk --release --split-per-abi --target-platform android-arm,android-arm64 --build-name ${{ steps.v.outputs.version }} --build-number ${{ steps.v.outputs.build }} --dart-define=APP_VERSION=${{ steps.v.outputs.version }}
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $v = '${{ steps.v.outputs.version }}'
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath dist\PrivateIPTV-windows-x64.zip
+          Copy-Item build\app\outputs\flutter-apk\app-arm64-v8a-release.apk dist\PrivateIPTV-android-arm64-v8a.apk
+          Copy-Item build\app\outputs\flutter-apk\app-armeabi-v7a-release.apk dist\PrivateIPTV-android-armeabi-v7a.apk
+          $assets = [ordered]@{}
+          $sums = foreach ($f in Get-ChildItem dist) {
+            $assets[$f.Name] = $f.Length
+            "$((Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower())  $($f.Name)"
+          }
+          $sums | Set-Content dist\SHA256SUMS.txt -Encoding ascii
+          @{ version = $v; assets = $assets } | ConvertTo-Json | Set-Content dist\latest.json -Encoding ascii
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = '${{ steps.v.outputs.version }}'
+          gh release create "v$v" (Get-ChildItem dist).FullName --title "Private IPTV $v" --generate-notes --latest --target $env:GITHUB_SHA

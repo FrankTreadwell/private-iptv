@@ -96,6 +96,28 @@ $env:PIA_USER="p1234567"; $env:PIA_PASS="..."; go run ./cmd/piacli -region auto 
 
 It prints a `127.0.0.1` URL. You can open it in `mpv` to confirm playback through the tunnel. Disconnect your network adapter and the stream dies.
 
+## Releases and auto-update
+
+`.github/workflows/release.yml` builds the Windows app and the arm64 and armeabi-v7a APKs, then publishes them as a GitHub release along with `latest.json` and `SHA256SUMS.txt`. To start a release:
+
+```powershell
+.\tool\release.ps1 1.2.0
+```
+
+That sets the version in `pubspec.yaml`, commits it, tags `v1.2.0` and pushes. You can also use **Run workflow** on the Actions tab and type a version there.
+
+**One-time setup:** phones and TVs accept an update only when it's signed with the same key as the installed app. Local builds use `%USERPROFILE%\.android\debug.keystore`, so give the workflow that key as a secret:
+
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("$env:USERPROFILE\.android\debug.keystore")) | gh secret set ANDROID_KEYSTORE_B64
+```
+
+**How the apps update (`lib/core/updater.dart`):** release builds know their version (`--dart-define=APP_VERSION`). Once the VPN is up, and every 6 hours after that, they fetch `releases/latest/download/latest.json` from GitHub. The request goes **through the tunnel gateway** like every other fetch. If a newer version is out, they download it the same way and check its size.
+
+- **PC:** the update installs on its own while the window is in the tray. A detached PowerShell script waits for the app to exit, unpacks the zip over the app folder and starts the app again. Settings in `%APPDATA%` aren't touched. If the window is open, a banner offers **Restart and update**. Settings → Software update has **Check now**. The script logs to `%TEMP%\PrivateIPTV-update\install.log`.
+- **Phone and TV:** a banner offers **Install**, and an update downloaded earlier installs when the app next starts. The first in-app update shows Android's "Update this app?" prompt, and on Android 12+ later ones can install silently. After a silent update, start the app again.
+- **Local builds** (no `APP_VERSION`) never update themselves. They show the latest release in Settings, and you can install it from there by hand.
+
 ## Usage
 
 1. **On the PC:** enter your PIA username (`p1234567`) and password, and pick a region or "Auto (fastest)". Then either paste an M3U link or choose **Provider login** and enter the server, username and password. You can change the playlist and guide URLs later in Settings without disconnecting.

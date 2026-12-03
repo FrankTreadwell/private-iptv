@@ -10,6 +10,8 @@
 namespace {
 
 constexpr UINT kTrayCallback = WM_APP + 1;
+// Dart asked to exit (an update is about to replace the app's files).
+constexpr UINT kQuitRequest = WM_APP + 2;
 constexpr UINT kTrayId = 1;
 constexpr UINT kMenuOpen = 1001;
 constexpr UINT kMenuQuit = 1002;
@@ -53,6 +55,13 @@ bool FlutterWindow::OnCreate() {
   window_channel_->SetMethodCallHandler(
       [this](const flutter::MethodCall<flutter::EncodableValue>& call,
              std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+        if (call.method_name() == "quit") {
+          result->Success();
+          // Not from inside the channel callback: that would tear down the
+          // engine while it is still dispatching this call.
+          PostMessage(GetHandle(), kQuitRequest, 0, 0);
+          return;
+        }
         if (call.method_name() != "notify") {
           result->NotImplemented();
           return;
@@ -184,6 +193,10 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   // Tray handling comes first so plugins can't swallow the close.
   if (message == WM_CLOSE && !quitting_) {
     HideToTray();
+    return 0;
+  }
+  if (message == kQuitRequest) {
+    Quit();
     return 0;
   }
   if (message == kTrayCallback) {

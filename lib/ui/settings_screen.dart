@@ -7,6 +7,7 @@ import 'favorites_guide_screen.dart';
 import 'playlist_source_fields.dart';
 import 'profiles_screen.dart';
 import 'sync_ui.dart';
+import 'update_banner.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -109,6 +110,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               const Divider(height: 40),
               const PcSyncSection(),
+              const UpdateSection(),
               _playlistSection(theme),
               Form(
                 key: _form,

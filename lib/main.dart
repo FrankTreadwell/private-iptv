@@ -6,13 +6,14 @@ import 'package:media_kit/media_kit.dart';
 
 import 'core/app_controller.dart';
 import 'core/device.dart';
+import 'core/updater.dart';
 import 'ui/live_player.dart';
 import 'ui/route_rebuild.dart';
 import 'ui/setup_screen.dart';
 import 'ui/sync_client_screen.dart';
 import 'ui/sync_ui.dart';
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
   await Device.init();
@@ -33,14 +34,20 @@ Future<void> main() async {
     // Closing the window sends the app to the tray (windows/runner/flutter_window.cpp);
     // it keeps running so the phone and TV keep syncing. Stop video meanwhile.
     const window = MethodChannel('private_iptv/window');
-    var hidden = false;
+    // --tray (Startup shortcut) starts with the window hidden.
+    var hidden = args.contains('--tray');
+    Updater.instance.windowHidden = hidden;
     window.setMethodCallHandler((call) async {
       if (call.method == 'hidden') {
         hidden = true;
+        Updater.instance.windowHidden = true;
         await LivePlayer.stopAllForTray();
+        // A downloaded update installs while nobody is watching.
+        await Updater.instance.installIfIdle();
       }
       if (call.method == 'shown') {
         hidden = false;
+        Updater.instance.windowHidden = false;
         await LivePlayer.resumeAfterTray();
       }
     });
@@ -59,6 +66,7 @@ Future<void> main() async {
       }).catchError((_) {});
     });
   }
+  Updater.instance.start();
   runApp(const PrivateIptvApp());
 }
 
