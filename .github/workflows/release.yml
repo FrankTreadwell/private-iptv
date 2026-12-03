@@ -60,6 +60,10 @@ jobs:
           channel: stable
           flutter-version: 3.50.1
           cache: true
+          # Same drive as the checkout (D:): Kotlin's incremental caches fail
+          # ("Could not close incremental caches") when plugin sources in the
+          # pub cache are on C: and the build folder is on D:.
+          pub-cache-path: ${{ runner.temp }}\pub-cache
 
       - name: Make sure gcc (mingw-w64) is available
         shell: pwsh
@@ -102,7 +106,9 @@ jobs:
 
       - name: Build Android
         shell: pwsh
-        run: flutter build apk --release --split-per-abi --target-platform android-arm,android-arm64 --build-name ${{ steps.v.outputs.version }} --build-number ${{ steps.v.outputs.build }} --dart-define=APP_VERSION=${{ steps.v.outputs.version }}
+        run: |
+          Add-Content android\gradle.properties "`nkotlin.incremental=false"
+          flutter build apk --release --split-per-abi --target-platform android-arm,android-arm64 --build-name ${{ steps.v.outputs.version }} --build-number ${{ steps.v.outputs.build }} --dart-define=APP_VERSION=${{ steps.v.outputs.version }}
 
       - name: Package
         shell: pwsh

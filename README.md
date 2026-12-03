@@ -109,7 +109,7 @@ That sets the version in `pubspec.yaml`, commits it, tags `v1.2.0` and pushes. Y
 **One-time setup:** phones and TVs accept an update only when it's signed with the same key as the installed app. Local builds use `%USERPROFILE%\.android\debug.keystore`, so give the workflow that key as a secret:
 
 ```powershell
-[Convert]::ToBase64String([IO.File]::ReadAllBytes("$env:USERPROFILE\.android\debug.keystore")) | gh secret set ANDROID_KEYSTORE_B64
+gh secret set ANDROID_KEYSTORE_B64 --body ([Convert]::ToBase64String([IO.File]::ReadAllBytes("$env:USERPROFILE\.android\debug.keystore")))
 ```
 
 **How the apps update (`lib/core/updater.dart`):** release builds know their version (`--dart-define=APP_VERSION`). Once the VPN is up, and every 6 hours after that, they fetch `releases/latest/download/latest.json` from GitHub. The request goes **through the tunnel gateway** like every other fetch. If a newer version is out, they download it the same way and check its size.
