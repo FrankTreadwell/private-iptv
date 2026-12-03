@@ -12,6 +12,9 @@ if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "Version must look like 1.2.3 
 if (git status --porcelain) { throw 'Commit or stash your changes first.' }
 if (git tag --list "v$Version") { throw "Tag v$Version already exists." }
 
+# Windows PowerShell treats git's progress output on stderr as an error under
+# 'Stop'; from here on, failures are caught through $LASTEXITCODE.
+$ErrorActionPreference = 'Continue'
 $pub = Get-Content pubspec.yaml -Raw
 $new = $pub -replace '(?m)^version:\s*\S+', "version: $Version+1"
 if ($new -ne $pub) {
