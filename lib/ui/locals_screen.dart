@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../core/app_controller.dart';
 import '../core/device.dart';
@@ -455,14 +456,55 @@ class _StationCardState extends State<_StationCard> {
   static const _maxChips = 3;
 
   final _cardNode = FocusNode(debugLabel: 'station card');
-  final _firstChip = FocusNode(debugLabel: 'first stream');
+
+  /// TV, open card: one node per stream row.
+  final _streamNodes = <FocusNode>[];
+
+  FocusNode _streamNode(int j) {
+    while (_streamNodes.length <= j) {
+      _streamNodes.add(FocusNode(debugLabel: _streamNodes.isEmpty ? 'first stream' : 'stream ${_streamNodes.length + 1}'));
+    }
+    return _streamNodes[j];
+  }
+
+  /// Focuses stream [j] and scrolls it into view (requestFocus alone
+  /// doesn't scroll).
+  void _focusStream(int j) {
+    final n = _streamNode(j)..requestFocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final c = n.context;
+      if (c != null && c.mounted) Scrollable.ensureVisible(c, alignment: 0.5, duration: const Duration(milliseconds: 150));
+    });
+  }
+
+  /// Up/Down move through the streams themselves: the arrow keys' own
+  /// geometry search jumped to the next card instead. Up on the first
+  /// stream closes the card; Down on the last moves on to the next card.
+  KeyEventResult _onStreamKey(FocusNode _, KeyEvent e) {
+    if (e is! KeyDownEvent && e is! KeyRepeatEvent) return KeyEventResult.ignored;
+    final i = _streamNodes.indexWhere((n) => n.hasPrimaryFocus);
+    if (i < 0) return KeyEventResult.ignored;
+    if (e.logicalKey == LogicalKeyboardKey.arrowDown && i + 1 < widget.channels.length) {
+      _focusStream(i + 1);
+      return KeyEventResult.handled;
+    }
+    if (e.logicalKey == LogicalKeyboardKey.arrowUp) {
+      if (i > 0) {
+        _focusStream(i - 1);
+      } else {
+        widget.onClose(); // back to the card (see didUpdateWidget)
+      }
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
 
   @override
   void didUpdateWidget(_StationCard old) {
     super.didUpdateWidget(old);
     if (widget.open && !old.open) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && widget.open) _firstChip.requestFocus();
+        if (mounted && widget.open) _focusStream(0);
       });
     } else if (!widget.open && old.open) {
       // Closed with Back while a stream had the focus: back to the card.
@@ -476,7 +518,9 @@ class _StationCardState extends State<_StationCard> {
   @override
   void dispose() {
     _cardNode.dispose();
-    _firstChip.dispose();
+    for (final n in _streamNodes) {
+      n.dispose();
+    }
     super.dispose();
   }
 
@@ -506,23 +550,37 @@ class _StationCardState extends State<_StationCard> {
       if (s.kind == StationKind.sports) 'Regional sports',
     ].join(' · ');
     final p = widget.now;
-    // Open on the TV: every stream, no "+N more".
-    final shown = open || channels.length < _maxChips ? channels.length : _maxChips;
+    final shown = channels.length < _maxChips ? channels.length : _maxChips;
 
-    final chips = Wrap(
-      spacing: 6,
-      runSpacing: 6,
-      children: [
-        for (var j = 0; j < shown; j++)
-          _ChannelChip(
-            focusNode: j == 0 ? _firstChip : null,
-            label: channels[j].name,
-            star: widget.isFavorite(channels[j]),
-            onTap: () => widget.onChannel(j),
-          ),
-        if (channels.length > shown) _ChannelChip(label: '+${channels.length - shown} more', onTap: widget.onMore),
-      ],
-    );
+    // Open on the TV: every stream, one per row, walked with Up/Down.
+    final Widget chips = open
+        ? Focus(
+            canRequestFocus: false,
+            skipTraversal: true,
+            onKeyEvent: _onStreamKey,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (var j = 0; j < channels.length; j++)
+                  _StreamRow(
+                    focusNode: _streamNode(j),
+                    label: channels[j].name,
+                    group: channels[j].group,
+                    star: widget.isFavorite(channels[j]),
+                    onTap: () => widget.onChannel(j),
+                  ),
+              ],
+            ),
+          )
+        : Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (var j = 0; j < shown; j++)
+                _ChannelChip(label: channels[j].name, star: widget.isFavorite(channels[j]), onTap: () => widget.onChannel(j)),
+              if (channels.length > shown) _ChannelChip(label: '+${channels.length - shown} more', onTap: widget.onMore),
+            ],
+          );
 
     return Focus(
       canRequestFocus: false,
@@ -612,12 +670,56 @@ class _StationCardState extends State<_StationCard> {
   }
 }
 
+/// TV, open card: one stream per row.
+class _StreamRow extends StatelessWidget {
+  const _StreamRow({required this.focusNode, required this.label, required this.group, required this.star, required this.onTap});
+  final FocusNode focusNode;
+  final String label, group;
+  final bool star;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Material(
+        color: scheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(8),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          focusNode: focusNode,
+          focusColor: scheme.primary.withOpacity(0.35),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            child: Row(
+              children: [
+                Icon(star ? Icons.star : Icons.play_arrow, size: 18, color: star ? Colors.amber : null),
+                const SizedBox(width: 8),
+                Expanded(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: text.bodyMedium)),
+                if (group.isNotEmpty) ...[
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(group,
+                        maxLines: 1, overflow: TextOverflow.ellipsis, style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _ChannelChip extends StatelessWidget {
-  const _ChannelChip({required this.label, required this.onTap, this.star = false, this.focusNode});
+  const _ChannelChip({required this.label, required this.onTap, this.star = false});
   final String label;
   final VoidCallback onTap;
   final bool star;
-  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) {
@@ -626,7 +728,6 @@ class _ChannelChip extends StatelessWidget {
       color: scheme.surfaceContainerHighest,
       borderRadius: BorderRadius.circular(16),
       child: InkWell(
-        focusNode: focusNode,
         borderRadius: BorderRadius.circular(16),
         onTap: onTap,
         child: Padding(

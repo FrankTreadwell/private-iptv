@@ -395,7 +395,36 @@ type Found struct {
 	Pub  string `json:"pub"`
 }
 
-// Discover broadcasts on the LAN and collects PCs that answer.
+// discoveryTargets: the global broadcast, each directed broadcast, and for
+// a /24 broadcast (a.b.c.255) every host a.b.c.1–254 as well. Some routers
+// and tablets drop broadcasts between Wi-Fi clients, while a direct packet
+// to the PC always gets its answer; 254 tiny packets are cheap.
+func discoveryTargets(extraBroadcasts []string) []net.IP {
+	out := []net.IP{net.IPv4bcast.To4()}
+	seen := map[string]bool{out[0].String(): true}
+	add := func(ip net.IP) {
+		if !seen[ip.String()] {
+			seen[ip.String()] = true
+			out = append(out, ip)
+		}
+	}
+	for _, t := range extraBroadcasts {
+		ip := net.ParseIP(t).To4()
+		if ip == nil {
+			continue
+		}
+		add(ip)
+		if ip[3] == 255 {
+			for h := 1; h <= 254; h++ {
+				add(net.IPv4(ip[0], ip[1], ip[2], byte(h)).To4())
+			}
+		}
+	}
+	return out
+}
+
+// Discover asks the LAN for PCs (broadcast, plus every host on the app's
+// /24 subnets, see discoveryTargets) and collects those that answer.
 // extraBroadcasts are directed broadcast addresses (e.g. 192.168.1.255)
 // supplied by the app, since some networks drop 255.255.255.255.
 func Discover(extraBroadcasts []string, wait time.Duration) ([]Found, error) {
@@ -404,13 +433,8 @@ func Discover(extraBroadcasts []string, wait time.Duration) ([]Found, error) {
 		return nil, err
 	}
 	defer c.Close()
-	targets := append([]string{"255.255.255.255"}, extraBroadcasts...)
 	sent := 0
-	for _, t := range targets {
-		ip := net.ParseIP(t)
-		if ip == nil || ip.To4() == nil {
-			continue
-		}
+	for _, ip := range discoveryTargets(extraBroadcasts) {
 		if _, err := c.WriteToUDP([]byte(discoverMsg), &net.UDPAddr{IP: ip, Port: DiscoveryPort}); err == nil {
 			sent++
 		}

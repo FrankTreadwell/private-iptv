@@ -32,10 +32,11 @@ void main() {
     final app = AppController.instance;
     app.settings = Settings()..localCities = ['nyc'];
     app.playlist = Playlist([
-      Channel(index: 0, name: 'US: CBS 2 (WCBS) HD', url: 'http://p/1.ts'),
-      Channel(index: 1, name: 'US: CBS 2 (WCBS) SD', url: 'http://p/2.ts'),
-      Channel(index: 2, name: 'US: NBC 4 (WNBC)', url: 'http://p/3.ts'),
-      Channel(index: 3, name: 'US: NBC 4 (WNBC) Backup', url: 'http://p/4.ts'),
+      // Seven CBS streams with names of different widths (they used to wrap
+      // as chips, and Down jumped to the next card after a few).
+      for (var i = 0; i < 7; i++) Channel(index: i, name: 'US: CBS 2 (WCBS) ${'x' * (i * 7 % 30)} $i', url: 'http://p/$i.ts'),
+      Channel(index: 7, name: 'US: NBC 4 (WNBC)', url: 'http://p/7.ts'),
+      Channel(index: 8, name: 'US: NBC 4 (WNBC) Backup', url: 'http://p/8.ts'),
     ]);
 
     await t.pumpWidget(const MaterialApp(home: Scaffold(body: Text('home'))));
@@ -67,12 +68,46 @@ void main() {
     expect(focused(), 'first stream');
     expect(find.text('Select to pick one of 2 streams'), findsOneWidget); // only on the closed NBC card
 
+    // Down walks every stream, in order.
+    for (var j = 2; j <= 7; j++) {
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await t.pumpAndSettle();
+      expect(focused(), 'stream $j');
+    }
+    // Up walks back; Up on the first stream returns to the card.
+    for (var j = 6; j >= 1; j--) {
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await t.pumpAndSettle();
+      expect(focused(), j == 1 ? 'first stream' : 'stream $j');
+    }
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await t.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus, cbsCard);
+    expect(find.text('Select to pick one of 7 streams'), findsOneWidget); // closed again
+
+    // Down past the last stream moves on to the next card (and closes this one).
+    await t.sendKeyEvent(LogicalKeyboardKey.select);
+    await t.pumpAndSettle();
+    for (var j = 0; j < 7; j++) {
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await t.pumpAndSettle();
+    }
+    expect(focused(), 'station card');
+    expect(FocusManager.instance.primaryFocus, isNot(cbsCard));
+    expect(find.text('Select to pick one of 7 streams'), findsOneWidget);
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await t.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus, cbsCard);
+    await t.sendKeyEvent(LogicalKeyboardKey.select);
+    await t.pumpAndSettle();
+    expect(focused(), 'first stream');
+
     // Back closes the streams and stays on this screen, on the card.
     await t.binding.handlePopRoute();
     await t.pumpAndSettle();
     expect(find.text('Local stations'), findsOneWidget);
     expect(FocusManager.instance.primaryFocus, cbsCard);
-    expect(find.text('Select to pick one of 2 streams'), findsNWidgets(2));
+    expect(find.text('Select to pick one of 7 streams'), findsOneWidget);
 
     // Back again leaves the screen.
     await t.binding.handlePopRoute();

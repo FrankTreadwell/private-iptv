@@ -126,6 +126,26 @@ func TestDiscoverLoopback(t *testing.T) {
 	}
 }
 
+func TestDiscoveryTargets(t *testing.T) {
+	got := discoveryTargets([]string{"10.0.0.255", "10.0.0.255", "127.0.0.1", "nonsense", "::1"})
+	// 255.255.255.255, 10.0.0.255, its 254 hosts, 127.0.0.1; no duplicates.
+	if len(got) != 1+1+254+1 {
+		t.Fatalf("got %d targets", len(got))
+	}
+	has := map[string]bool{}
+	for _, ip := range got {
+		has[ip.String()] = true
+	}
+	for _, want := range []string{"255.255.255.255", "10.0.0.255", "10.0.0.1", "10.0.0.87", "10.0.0.254", "127.0.0.1"} {
+		if !has[want] {
+			t.Errorf("missing %s", want)
+		}
+	}
+	if has["10.0.0.0"] {
+		t.Error("network address should not be probed")
+	}
+}
+
 func TestGuideSharing(t *testing.T) {
 	s, _ := NewServer(ServerState{})
 	if err := s.Start(0); err != nil {
