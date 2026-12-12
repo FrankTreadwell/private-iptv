@@ -55,6 +55,14 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      # flutter-action unpacks the SDK with `unzip`, which the Windows image
+      # no longer has in Git Bash.
+      - name: Make sure unzip is available
+        shell: pwsh
+        run: |
+          # Not by adding msys64\usr\bin to PATH: its link.exe would shadow MSVC's.
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) { choco install unzip -y --no-progress }
+
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
