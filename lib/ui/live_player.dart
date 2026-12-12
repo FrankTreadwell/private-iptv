@@ -65,13 +65,19 @@ class LivePlayer {
     ),
   );
 
-  /// Android: decode with MediaCodec straight onto the video surface
-  /// ("mediacodec_embed"). The default copies every decoded frame back and
-  /// re-renders it on the GPU, which stutters on TV chips at 1080p60.
+  /// Android: MediaCodec decodes into an AImageReader and mpv draws the frame
+  /// on the GPU without copying it (hwdec=mediacodec with vo=gpu). The
+  /// default, mediacodec-copy, copies every frame back to the CPU, which
+  /// stutters on TV chips at 1080p60.
+  ///
+  /// Not vo=mediacodec_embed: it hands the decoder's raw buffer to Flutter's
+  /// texture, which ignores the buffer's crop. Decoders that pad a 720p frame
+  /// into a 1920x1088 buffer (Google TV Streamer) then show the picture in
+  /// one corner with the rest green. mpv applies the crop itself.
   late final VideoController video = VideoController(
     player,
     configuration: _android
-        ? const VideoControllerConfiguration(vo: 'mediacodec_embed', hwdec: 'mediacodec')
+        ? const VideoControllerConfiguration(vo: 'gpu', hwdec: 'mediacodec')
         : const VideoControllerConfiguration(enableHardwareAcceleration: true),
   );
 

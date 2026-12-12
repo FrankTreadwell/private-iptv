@@ -59,7 +59,7 @@ New shells may not have Flutter on PATH. Prefix with:
 
 **UI (`lib/ui`)**
 - `main.dart` routes the phone and TV to `SyncClientScreen` and Windows to `SetupScreen`.
-- `player_screen.dart` uses media_kit (libmpv). On Android it uses `vo=mediacodec_embed` / `hwdec=mediacodec`, audio output `audiotrack`, the cache in RAM, and an adjustable audio delay. mpv properties are set in `_init`.
+- `player_screen.dart` uses media_kit (libmpv). On Android it uses `vo=gpu` / `hwdec=mediacodec` (zero-copy through AImageReader), audio output `audiotrack`, the cache in RAM, and an adjustable audio delay. mpv properties are set in `LivePlayer._configure` (`live_player.dart`). Don't go back to `vo=mediacodec_embed`: Flutter's texture ignores the decoder's crop, so 720p channels on the Google TV Streamer showed a green border. Don't force SurfaceTexture surfaces either: with Dart on the main thread, mpv calls deadlock against frame delivery (ANR).
 - **The TV is a first-class target.** Everything must work with a D-pad: focus highlighting is forced on TV (`Device.isTv`), Back at the root calls `Device.moveToBack()` instead of finishing the activity (finishing leaked Flutter engines), the player's key handling deliberately ignores goBack (PopScope owns Back), and the guide grid handles Up/Down itself. `Device` talks to `MainActivity.kt` over the `private_iptv/device` channel.
 
 ## Conventions

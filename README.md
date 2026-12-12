@@ -46,7 +46,7 @@ The M3U playlist, channel logos, guide (XMLTV) downloads and every stream all go
 
 ## Performance
 
-- **Playback:** libmpv (via media_kit) with hardware decoding and a 20-second in-memory cache (64 MB demuxer buffer on Windows, 32 MB on Android). On Android, `mediacodec_embed` decodes straight to the video surface and AudioTrack provides accurate A/V timing. The player's info bar shows buffer length, download speed and stalls.
+- **Playback:** libmpv (via media_kit) with hardware decoding and a 20-second in-memory cache (64 MB demuxer buffer on Windows, 32 MB on Android). On Android, MediaCodec decodes in hardware and mpv draws the frames on the GPU without copying them (`hwdec=mediacodec`, `vo=gpu`). AudioTrack provides accurate A/V timing. The player's info bar shows buffer length, download speed and stalls.
 - **Guide:** XMLTV is parsed in Go as a stream, so large guides (60 MB+) don't need much memory, and only channels in the playlist are kept.
 - **Gateway:** it's written in Go and streams with pooled 128 KB buffers. HTTP/2 and keep-alive connections over the tunnel are reused across HLS segments.
 - **Large channel lists:** the M3U parser runs on a background isolate, and 100k+ channel lists are fine. The channel list uses fixed-height rows (`itemExtent`), so scrolling costs the same however long the list is. Logos are decoded at display size.
