@@ -4,6 +4,7 @@ import '../core/app_controller.dart';
 import '../core/epg.dart';
 import 'epg_url_list.dart';
 import 'favorites_guide_screen.dart';
+import 'on_demand_section.dart';
 import 'playlist_source_fields.dart';
 import 'profiles_screen.dart';
 import 'sync_ui.dart';
@@ -119,6 +120,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
               const PcSyncSection(),
               const UpdateSection(),
               _playlistSection(theme),
+              Text('Movies and TV shows', style: theme.textTheme.titleLarge),
+              const SizedBox(height: 4),
+              const OnDemandSection(),
+              const Divider(height: 40),
               Form(
                 key: _form,
                 child: Column(

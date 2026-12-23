@@ -17,6 +17,7 @@ import 'route_rebuild.dart';
 import 'settings_screen.dart';
 import 'setup_screen.dart';
 import 'locals_screen.dart';
+import 'on_demand_section.dart';
 import 'sports_screen.dart';
 import 'sync_client_screen.dart';
 import 'sync_ui.dart';
@@ -333,6 +334,14 @@ class _ChannelsScreenState extends State<ChannelsScreen> with RebuildWhenVisible
           PhoneSyncStatus(),
         ]),
         actions: [
+          if (_showOnDemand)
+            TextButton(
+              onPressed: () {
+                Navigator.pop(ctx);
+                showOnDemandDialog(context);
+              },
+              child: const Text('Movies and shows'),
+            ),
           TextButton(
             onPressed: app.busy
                 ? null
@@ -347,6 +356,9 @@ class _ChannelsScreenState extends State<ChannelsScreen> with RebuildWhenVisible
       ),
     );
   }
+
+  /// Phone/TV: on the PC this is in Settings.
+  bool get _showOnDemand => app.managedByPc && !app.settings.activeProfile.restricted;
 
   /// Restricted profiles on the PC don't get the settings.
   bool get _showSettings => app.managedByPc || app.canManage;
@@ -397,6 +409,8 @@ class _ChannelsScreenState extends State<ChannelsScreen> with RebuildWhenVisible
               switch (v) {
                 case 'settings':
                   _openSettingsOrSync();
+                case 'ondemand':
+                  showOnDemandDialog(context);
                 case 'profile':
                   _switchProfile();
                 case 'reload':
@@ -422,6 +436,11 @@ class _ChannelsScreenState extends State<ChannelsScreen> with RebuildWhenVisible
                   title: Text(app.managedByPc ? 'Sync with PC' : 'Settings'),
                 ),
               ),
+              if (_showOnDemand)
+                const PopupMenuItem(
+                  value: 'ondemand',
+                  child: ListTile(leading: Icon(Icons.movie_outlined), title: Text('Movies and shows')),
+                ),
               PopupMenuItem(
                 value: 'reload',
                 enabled: app.vpnUp && !app.busy,

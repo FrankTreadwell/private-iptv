@@ -11,6 +11,7 @@ import 'epg.dart';
 import 'favorites_carry_over.dart';
 import 'gateway.dart';
 import 'm3u.dart';
+import 'on_demand.dart';
 import 'settings_store.dart';
 import 'vpn_core.dart';
 import 'sync_controller.dart';
@@ -664,6 +665,29 @@ class AppController extends ChangeNotifier {
     }
     final bytes = await fetchViaVpn(gw.fetch(s.effectivePlaylistUrl), timeout: const Duration(seconds: 60));
     return Isolate.run(() => parseM3u(utf8.decode(bytes, allowMalformed: true)));
+  }
+
+  /// Asks the provider whether it also has movies and series (not for
+  /// restricted profiles). Nothing is saved and the channel list doesn't change.
+  Future<OnDemandReport> checkOnDemand() async {
+    if (settings.activeProfile.restricted) throw StateError('Only an admin profile can check this');
+    final gw = gateway;
+    if (gw == null || !vpnUp) throw StateError('VPN is not connected');
+    final s = settings;
+    final login = s.source == PlaylistSource.login;
+    final x = login ? Xtream(Settings.normalizeServer(s.iptvServer), s.iptvUser, s.iptvPass) : Xtream.fromM3uUrl(s.playlistUrl);
+    if (x != null) {
+      try {
+        return await checkOnDemandApi(x, (url, timeout) => fetchViaVpn(gw.fetch(url), timeout: timeout));
+      } on ProviderHttpException catch (e) {
+        if (e.status != 404) rethrow; // no API: count the loaded M3U below
+      } on XtreamNotApi {
+        if (login) rethrow;
+      }
+    }
+    final pl = playlist;
+    if (pl == null) throw StateError('No playlist is loaded');
+    return countOnDemandInPlaylist(pl);
   }
 
   /// Fetches a gateway URL. Never touches the network directly: the client is

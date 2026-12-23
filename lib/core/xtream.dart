@@ -33,6 +33,10 @@ class Xtream {
   String get authUrl => _api();
   String get categoriesUrl => _api({'action': 'get_live_categories'});
   String get streamsUrl => _api({'action': 'get_live_streams'});
+  String get vodCategoriesUrl => _api({'action': 'get_vod_categories'});
+  String get vodStreamsUrl => _api({'action': 'get_vod_streams'});
+  String get seriesCategoriesUrl => _api({'action': 'get_series_categories'});
+  String get seriesUrl => _api({'action': 'get_series'});
   String get xmltvUrl => '$base/xmltv.php?${Uri(queryParameters: {'username': user, 'password': pass}).query}';
 
   String streamUrl(Object id, String ext) => '$base/live/${Uri.encodeComponent(user)}/${Uri.encodeComponent(pass)}/$id.$ext';
@@ -61,6 +65,22 @@ class Xtream {
     final formats = (ui['allowed_output_formats'] as List?)?.map((e) => '$e').toList() ?? const [];
     if (formats.isEmpty || formats.contains('ts')) return 'ts';
     return formats.contains('m3u8') ? 'm3u8' : formats.first;
+  }
+
+  /// Number of entries that have [idKey] in an API list, or null when the
+  /// answer isn't such a list (an error page, a login object, ...).
+  static int? countItems(String body, String idKey) {
+    final Object? raw;
+    try {
+      raw = jsonDecode(body);
+    } catch (_) {
+      return null;
+    }
+    // Some panels send an object keyed by number instead of a list.
+    final items = raw is List ? raw : (raw is Map ? raw.values.toList() : null);
+    if (items == null) return null;
+    final n = items.where((e) => e is Map && e[idKey] != null).length;
+    return n == 0 && items.isNotEmpty ? null : n;
   }
 
   /// Builds the channel list from get_live_categories + get_live_streams.

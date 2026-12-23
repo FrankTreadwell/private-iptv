@@ -135,5 +135,5 @@ gh secret set ANDROID_KEYSTORE_B64 --body ([Convert]::ToBase64String([IO.File]::
 
 - **IPv4 only inside the tunnel.** IPv6-only stream hosts won't play, and they won't leak either.
 - **Sync needs the PC app running** on the same network. If the PC can't be reached, a device keeps using its last settings and downloads the guide itself.
-- **Live TV only.** Series, VOD and catch-up from Xtream providers aren't loaded.
+- **Live TV only.** Series, VOD and catch-up from Xtream providers aren't loaded. "Check for movies and shows" (PC: Settings; phone: ⋮ → Movies and shows; TV: the sync button) only counts what the provider offers.
 - **Multicast UDP/RTP channels can't be played,** by design.
