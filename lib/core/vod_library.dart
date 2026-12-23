@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
@@ -35,6 +36,37 @@ class VodLibrary extends ChangeNotifier {
   /// Restricted profiles don't (yet): nothing assigns titles to them, so they
   /// would see everything. A plain M3U link has no on-demand lists.
   bool get available => !_app.settings.activeProfile.restricted && Xtream.of(_app.settings) != null;
+
+  /// Show every language instead of English, Italian and anime (see
+  /// VodLanguages). Kept per device; off at first.
+  bool get allLanguages => _allLanguages ??= _readAllLanguages();
+  bool? _allLanguages;
+
+  static File get _languagesFile => Platform.isWindows
+      ? File('${Platform.environment['APPDATA']}\\PrivateIPTV\\vod_languages.txt')
+      : File('${Directory.systemTemp.parent.path}/vod_languages.txt'); // app's private data dir
+
+  static bool _readAllLanguages() {
+    try {
+      return _languagesFile.readAsStringSync().trim() == 'all';
+    } catch (_) {
+      return false; // never changed
+    }
+  }
+
+  /// The hidden titles aren't kept in memory (a TV has little), so this
+  /// downloads the lists again: [k] now, the other when it's opened.
+  Future<void> setAllLanguages(bool on, VodKind k) async {
+    _allLanguages = on;
+    try {
+      saveLanguages(on);
+    } catch (_) {}
+    for (final s in _state.values) {
+      s.reset();
+    }
+    notifyListeners();
+    await reload(k);
+  }
 
   /// Which provider the ids belong to. The same id is a different title at
   /// another one, so screens left open must not play it there.
@@ -78,7 +110,7 @@ class VodLibrary extends ChangeNotifier {
     } catch (e) {
       error = redactUrl('$e');
     }
-    if (gen != s.gen) return; // the login changed meanwhile
+    if (gen != s.gen) return; // the login or the languages changed meanwhile
     s.loading = false;
     if (got != null) {
       s
@@ -114,6 +146,7 @@ class VodLibrary extends ChangeNotifier {
   @visibleForTesting
   void clear() {
     _details.clear();
+    _allLanguages = false;
     for (final s in _state.values) {
       s.reset();
     }
@@ -123,6 +156,8 @@ class VodLibrary extends ChangeNotifier {
   @visibleForTesting
   Future<VodCatalog> Function(VodKind, Xtream) downloadCatalog = _download;
   @visibleForTesting
+  void Function(bool all) saveLanguages = (all) => _languagesFile.writeAsStringSync(all ? 'all' : 'filtered');
+  @visibleForTesting
   Future<String> Function(String gatewayUrl) fetchText = _fetchText;
 
   static Future<VodCatalog> _download(VodKind k, Xtream x) => VpnCore.vodCatalog(
@@ -131,7 +166,8 @@ class VodLibrary extends ChangeNotifier {
         'categories_url': k == VodKind.movie ? x.vodCategoriesUrl : x.seriesCategoriesUrl,
         'items_url': k == VodKind.movie ? x.vodStreamsUrl : x.seriesUrl,
         'id_key': k == VodKind.movie ? 'stream_id' : 'series_id',
-      }));
+      }),
+      allLanguages: instance.allLanguages);
 
   static Future<String> _fetchText(String url) async => utf8.decode(await AppController.fetchViaVpn(url), allowMalformed: true);
 }

@@ -1,0 +1,71 @@
+import 'vod.dart';
+
+/// Leaves only English and Italian titles and Japanese anime. Pure (no I/O).
+///
+/// Providers send no language, only names, so this goes by the category
+/// ("EN - DRAMA", "ITALY SERIE", "NETFLIX SERIES") and, inside those, by the
+/// country many shows end with: "NF - Dark (DE)". Unknown categories are
+/// hidden. A foreign movie in a mixed category carries no mark and stays.
+abstract final class VodLanguages {
+  static final _own = RegExp(r'^(EN|UK|US|IT) ?[-|:]|^(ENGLISH|ITALY|ITALIAN)\b');
+  static final _italian = RegExp(r'^IT ?[-|:]|^(ITALY|ITALIAN)\b');
+
+  /// Streaming services and studios, whose categories name no language.
+  /// The recorded games ("SOCCER HOCKEY") are left out on purpose.
+  static final _mixed = RegExp(r'^(TOP|NETFLIX|AMAZON|JAMES BOND|DISNEY|APPLE|DISCOVERY|HBO|SKY|SHOWTIME|PARAMOUNT|PEACOCK|NICKELODEON|'
+      r'VIAPLAY|DREAMWORKS|UNIVERSAL|MARVEL|CHRISTIAN|CRUNCHYROLL|FIFA)(?![\p{L}\p{N}])', unicode: true);
+  static final _foreign = RegExp(r'ASIA|MENA|ÍSLANDS|POLSKA|\((TR|NL|FR|DE|ES|AR)\)');
+
+  static final _anime = RegExp(r'\bANIM[EI]\b|\bMANGA\b|CRUNCHYROLL|انمي|انیمه');
+  static final _kids = RegExp(r'\bKIDS\b|ADULT.SWIM');
+
+  static final _country = RegExp(r'\(([A-Z]{2})\)\s*$');
+  static const _countries = {'US', 'GB', 'UK', 'CA', 'AU', 'NZ', 'IE', 'ZA', 'IT'};
+
+  static bool keepsCategory(String name) {
+    final c = name.trim().toUpperCase();
+    return (_own.hasMatch(c) || _mixed.hasMatch(c)) && !_foreign.hasMatch(c);
+  }
+
+  /// "NF - Naruto (2002) (JP)" -> "naruto", to find a show under other labels.
+  static String _bare(String name) =>
+      foldTitle(name.replaceFirst(RegExp(r'^.{0,12}?\s-\s*'), '').replaceAll(RegExp(r'\([^)]*\)'), ''));
+
+  static VodCatalog filter(VodCatalog all) {
+    final names = [for (final c in all.categories) c.trim().toUpperCase()];
+    final keep = [for (final c in all.categories) keepsCategory(c)];
+    // Every anime the provider has in any language: tells Japanese anime from
+    // Japanese live action where the category doesn't.
+    final anime = {
+      for (var i = 0; i < names.length; i++)
+        if (_anime.hasMatch(names[i]))
+          for (final it in all.inCategory(i)) _bare(it.name),
+    }..remove('');
+
+    bool wanted(VodItem it, int c) {
+      if (keep[c] && _italian.hasMatch(names[c])) return true;
+      final country = _country.firstMatch(it.name)?.group(1);
+      if (country == 'JP') {
+        return keep[c] && (_anime.hasMatch(names[c]) || _kids.hasMatch(names[c])) ||
+            (keep[c] || _mixed.hasMatch(names[c])) && anime.contains(_bare(it.name));
+      }
+      if (!keep[c]) return false;
+      // Children's shows from elsewhere are the English dubs.
+      return country == null || _countries.contains(country) || _kids.hasMatch(names[c]);
+    }
+
+    final items = <VodItem>[];
+    for (final it in all.items) {
+      if (it.categories.isEmpty) {
+        items.add(it);
+        continue;
+      }
+      final cs = [for (final c in it.categories) if (wanted(it, c)) c];
+      if (cs.isEmpty) continue;
+      items.add(cs.length == it.categories.length ? it : it.inCategories(cs));
+    }
+    // Another provider may name its categories differently: better too much
+    // than an empty section.
+    return items.isEmpty ? all : VodCatalog(all.kind, all.categories, items);
+  }
+}

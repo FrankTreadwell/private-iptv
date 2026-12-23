@@ -7,6 +7,7 @@ import 'package:ffi/ffi.dart';
 
 import 'epg.dart';
 import 'vod.dart';
+import 'vod_languages.dart';
 
 /// Bindings to the Go VPN core (piacore.dll / libpiacore.so).
 ///
@@ -187,12 +188,13 @@ class VpnCore {
       });
 
   /// Downloads the movie or series list through the tunnel and decodes it, all
-  /// on a background isolate.
-  static Future<VodCatalog> vodCatalog(VodKind kind, String requestJson) => Isolate.run(() {
+  /// on a background isolate. [allLanguages]: see [VodLanguages].
+  static Future<VodCatalog> vodCatalog(VodKind kind, String requestJson, {required bool allLanguages}) => Isolate.run(() {
         final n = _Native.instance;
         final p = requestJson.toNativeUtf8();
         try {
-          return VodCatalog.decode(kind, n.take(n.vodCatalog(p)));
+          final all = VodCatalog.decode(kind, n.take(n.vodCatalog(p)));
+          return allLanguages ? all : VodLanguages.filter(all);
         } finally {
           malloc.free(p);
         }

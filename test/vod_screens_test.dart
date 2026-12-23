@@ -10,6 +10,7 @@ import 'package:private_iptv/core/gateway.dart';
 import 'package:private_iptv/core/m3u.dart';
 import 'package:private_iptv/core/settings_store.dart';
 import 'package:private_iptv/core/vod.dart';
+import 'package:private_iptv/core/vod_languages.dart';
 import 'package:private_iptv/core/vod_library.dart';
 import 'package:private_iptv/core/vpn_core.dart';
 import 'package:private_iptv/ui/home_screen.dart';
@@ -19,7 +20,8 @@ import 'package:private_iptv/ui/vod_screen.dart';
 void main() {
   final app = AppController.instance;
   final lib = VodLibrary.instance;
-  final download = lib.downloadCatalog, fetch = lib.fetchText;
+  final download = lib.downloadCatalog, fetch = lib.fetchText, save = lib.saveLanguages;
+  late List<bool> saved;
   late List<VodKind> downloads;
 
   VodCatalog make(VodKind k) => VodCatalog(k, [
@@ -32,6 +34,7 @@ void main() {
 
   setUp(() {
     downloads = [];
+    saved = [];
     app.settings = Settings(source: PlaylistSource.login, iptvServer: 'http://p', iptvUser: 'u', iptvPass: 'secret', profiles: [
       Profile(id: 'dad', name: 'Dad'),
       Profile(id: 'kid', name: 'Kid', kind: ProfileKind.restricted),
@@ -41,6 +44,7 @@ void main() {
     app.gateway = const Gateway(1, 't');
     app.playlist = Playlist([Channel(index: 0, name: 'CNN', url: 'http://p/1.ts', group: 'News')]);
     lib.clear();
+    lib.saveLanguages = saved.add; // never the real file
     lib.downloadCatalog = (k, _) async {
       downloads.add(k);
       return make(k);
@@ -61,7 +65,8 @@ void main() {
     lib
       ..clear()
       ..downloadCatalog = download
-      ..fetchText = fetch;
+      ..fetchText = fetch
+      ..saveLanguages = save;
     app
       ..settings = Settings()
       ..vpn = VpnStatus.disconnected
@@ -122,6 +127,63 @@ void main() {
     expect(find.text('Film 1'), findsOneWidget);
     expect(find.text('Film 0'), findsNothing);
   });
+
+  for (final tv in [false, true]) {
+    testWidgets('${tv ? 'TV' : 'phone'}: all languages can be shown and hidden again', (t) async {
+      Device.isTv = tv;
+      size(t, tv ? 960 : 390, tv ? 540 : 800);
+      lib.downloadCatalog = (k, _) async {
+        downloads.add(k);
+        final all = VodCatalog(k, [
+          'EN - DRAMA',
+          'DE - FILME'
+        ], [
+          VodItem(kind: k, id: '1', name: 'EN - Heat', categories: const [0], added: 2),
+          VodItem(kind: k, id: '2', name: 'DE - Das Boot', categories: const [1], added: 1),
+        ]);
+        return lib.allLanguages ? all : VodLanguages.filter(all);
+      };
+      Future<void> pick(String label) async {
+        if (!tv) {
+          await t.tap(find.byTooltip('Categories'));
+          await t.pumpAndSettle();
+          expect(find.text('DE - FILME'), label.startsWith('Show') ? findsNothing : findsOneWidget);
+          await t.tap(find.text(label));
+        } else {
+          bool on() {
+            final c = FocusManager.instance.primaryFocus?.context;
+            return c != null && find.descendant(of: find.byWidget(c.findAncestorWidgetOfExactType<ListTile>() ?? c.widget), matching: find.text(label)).evaluate().isNotEmpty &&
+                c.findAncestorWidgetOfExactType<ListTile>() != null;
+          }
+
+          final keys = [...List.filled(4, LogicalKeyboardKey.arrowLeft), ...List.filled(6, LogicalKeyboardKey.arrowUp), ...List.filled(8, LogicalKeyboardKey.arrowDown)];
+          for (final k in keys) {
+            if (on()) break;
+            await t.sendKeyEvent(k);
+            await t.pumpAndSettle();
+          }
+          expect(on(), isTrue, reason: 'the remote never reached "$label"');
+          await t.sendKeyEvent(LogicalKeyboardKey.enter);
+        }
+        await t.pumpAndSettle();
+      }
+
+      await home(t);
+      await t.tap(find.text('Movies'));
+      await t.pumpAndSettle();
+      expect(find.text('EN - Heat'), findsOneWidget);
+      expect(find.text('DE - Das Boot'), findsNothing);
+
+      await pick('Show all languages');
+      expect(find.text('DE - Das Boot'), findsOneWidget);
+      expect(downloads, [VodKind.movie, VodKind.movie]); // not the shows too
+      await pick('English, Italian & anime only');
+      expect(find.text('DE - Das Boot'), findsNothing);
+      expect(find.text('EN - Heat'), findsOneWidget);
+      expect(saved, [true, false]);
+      expect(t.takeException(), isNull);
+    });
+  }
 
   testWidgets('TV: the remote reaches the grid, scrolls it and opens a title', (t) async {
     Device.isTv = true;

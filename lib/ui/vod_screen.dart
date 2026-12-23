@@ -29,7 +29,7 @@ class VodScreen extends StatefulWidget {
   State<VodScreen> createState() => _VodScreenState();
 }
 
-const _recent = -1, _all = -2;
+const _recent = -1, _all = -2, _languages = -3;
 
 class _VodScreenState extends State<VodScreen> with RebuildWhenVisible {
   final app = AppController.instance;
@@ -120,6 +120,10 @@ class _VodScreenState extends State<VodScreen> with RebuildWhenVisible {
   }
 
   void _setCategory(int c) {
+    if (c == _languages) {
+      unawaited(lib.setAllLanguages(!lib.allLanguages, widget.kind));
+      return;
+    }
     _search.clear();
     _debounce?.cancel();
     setState(() {
@@ -153,13 +157,22 @@ class _VodScreenState extends State<VodScreen> with RebuildWhenVisible {
   String _categoryName(VodCatalog c) => switch (_category) { _recent => 'Recently added', _all => 'All ${widget.kind.noun}', final i => c.categories[i] };
 
   Widget _categories(VodCatalog cat, ValueChanged<int> onSelect) {
-    final special = [if (cat.recent.isNotEmpty) _recent, _all];
+    final special = [if (cat.recent.isNotEmpty) _recent, _all, _languages];
     final used = [for (var i = 0; i < cat.categories.length; i++) if (cat.inCategory(i).isNotEmpty) i];
     return ListView.builder(
       itemCount: special.length + used.length,
       itemExtent: 44,
       itemBuilder: (_, i) {
         final c = i < special.length ? special[i] : used[i - special.length];
+        if (c == _languages) {
+          return ListTile(
+            dense: true,
+            leading: const Icon(Icons.language, size: 20),
+            horizontalTitleGap: 8,
+            title: Text(lib.allLanguages ? 'English, Italian & anime only' : 'Show all languages', maxLines: 1, overflow: TextOverflow.ellipsis),
+            onTap: () => onSelect(c),
+          );
+        }
         return ListTile(
           dense: true,
           selected: _query.isEmpty && c == _category,

@@ -35,6 +35,9 @@ class VodItem {
 
   /// [name] prepared for searching (see [foldTitle]).
   final String searchKey;
+
+  VodItem inCategories(List<int> categories) =>
+      VodItem(kind: kind, id: id, name: name, categories: categories, poster: poster, year: year, rating: rating, added: added, ext: ext);
 }
 
 class VodCatalog {
