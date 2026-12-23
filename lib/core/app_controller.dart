@@ -675,7 +675,7 @@ class AppController extends ChangeNotifier {
     if (gw == null || !vpnUp) throw StateError('VPN is not connected');
     final s = settings;
     final login = s.source == PlaylistSource.login;
-    final x = login ? Xtream(Settings.normalizeServer(s.iptvServer), s.iptvUser, s.iptvPass) : Xtream.fromM3uUrl(s.playlistUrl);
+    final x = Xtream.of(s);
     if (x != null) {
       try {
         return await checkOnDemandApi(x, (url, timeout) => fetchViaVpn(gw.fetch(url), timeout: timeout));

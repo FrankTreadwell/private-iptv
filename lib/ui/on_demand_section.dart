@@ -68,7 +68,7 @@ class _OnDemandSectionState extends State<OnDemandSection> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text('Checks whether your provider also has on-demand movies and series. '
-                  "It asks through the VPN and only counts them; they can't be played here yet."),
+                  "It asks through the VPN and only counts them; browse and play them in Movies and TV Shows."),
               const SizedBox(height: 12),
               OutlinedButton.icon(
                 autofocus: widget.autofocus,

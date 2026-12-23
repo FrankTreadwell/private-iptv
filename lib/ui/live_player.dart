@@ -9,9 +9,66 @@ import '../core/app_controller.dart';
 import '../core/gateway.dart';
 import '../core/m3u.dart';
 import '../core/stream_probe.dart';
+import 'vod_player.dart';
 
 /// The only protocols mpv may open (enforcement layer 4, see [PlayerScreen]).
 const kMpvProtocolWhitelist = ['http', 'https', 'tcp', 'tls', 'crypto', 'httpproxy', 'data'];
+
+/// Android: MediaCodec decodes into an AImageReader and mpv draws the frame
+/// on the GPU without copying it (hwdec=mediacodec with vo=gpu). The
+/// default, mediacodec-copy, copies every frame back to the CPU, which
+/// stutters on TV chips at 1080p60.
+///
+/// Not vo=mediacodec_embed: it hands the decoder's raw buffer to Flutter's
+/// texture, which ignores the buffer's crop. Decoders that pad a 720p frame
+/// into a 1920x1088 buffer (Google TV Streamer) then show the picture in
+/// one corner with the rest green. mpv applies the crop itself.
+final videoConfiguration = Platform.isAndroid
+    ? const VideoControllerConfiguration(vo: 'gpu', hwdec: 'mediacodec')
+    : const VideoControllerConfiguration(enableHardwareAcceleration: true);
+
+/// mpv properties for everything that plays through the gateway, live or not.
+Map<String, String> baseMpvProps() {
+  final gw = AppController.instance.gateway;
+  return {
+    'ytdl': 'no',
+    if (gw != null) 'http-proxy': gw.proxyUrl,
+    'network-timeout': '20',
+    'cache': 'yes',
+    'hls-bitrate': 'max',
+    'stream-lavf-o': 'reconnect=1,reconnect_streamed=1,reconnect_delay_max=5',
+    if (!Platform.isAndroid) 'vd-lavc-threads': '0',
+    // Present frames on the audio clock and drop late ones instead of
+    // stalling, so a slow moment doesn't snowball into stutter.
+    'framedrop': 'vo',
+    // After running dry, refill 3 s before resuming (mpv default is 1 s),
+    // so a slow patch gives one short pause instead of constant stutter.
+    'cache-pause-wait': '3',
+    // Keep the stream cache in RAM; media_kit defaults to a disk cache,
+    // which is slow on TV flash storage.
+    'cache-on-disk': 'no',
+    // media_kit picks OpenSL ES, which reports its latency badly on TVs,
+    // leaving the sound out of step with the picture. AudioTrack reports
+    // exact playback timestamps (what mpv-android uses).
+    if (Platform.isAndroid) 'ao': 'audiotrack,opensles',
+  };
+}
+
+Future<void> applyMpvProps(Player player, Map<String, String> props) async {
+  final np = player.platform;
+  if (np is! NativePlayer) return;
+  for (final e in props.entries) {
+    try {
+      await np.setProperty(e.key, e.value);
+    } catch (_) {}
+  }
+}
+
+/// True when mpv has nothing open: it gave the stream up.
+Future<bool> isIdle(Player player) async {
+  final np = player.platform;
+  return np is NativePlayer && await np.getProperty('idle-active') == 'yes';
+}
 
 /// One mpv instance configured for VPN-only live TV.
 ///
@@ -40,7 +97,7 @@ class LivePlayer {
 
   /// Nobody is watching: a stream opened now (after a connection reset, say)
   /// waits until the app is back.
-  static bool get _hidden =>
+  static bool get hidden =>
       _inTray ||
       _android && const {AppLifecycleState.hidden, AppLifecycleState.paused}.contains(WidgetsBinding.instance.lifecycleState);
 
@@ -58,6 +115,7 @@ class LivePlayer {
       p.failure.value = null;
       await p.player.stop();
     }
+    await VodPlayer.stopAllForReset();
   }
 
   /// Windows: the window went to the tray. The app keeps running for sync,
@@ -69,6 +127,7 @@ class LivePlayer {
       p._resumeOnShow = true;
       await p.player.stop(); // keeps [current] so it can come back
     }
+    await VodPlayer.stopAllForTray();
   }
 
   /// The window is back: reopen what was playing, live (not a stale pause).
@@ -78,6 +137,7 @@ class LivePlayer {
   }
 
   static Future<void> _resumeDeferred() async {
+    unawaited(VodPlayer.resumeDeferred());
     final app = AppController.instance;
     for (final p in _all.toList()) {
       final ch = p.current;
@@ -100,21 +160,7 @@ class LivePlayer {
     ),
   );
 
-  /// Android: MediaCodec decodes into an AImageReader and mpv draws the frame
-  /// on the GPU without copying it (hwdec=mediacodec with vo=gpu). The
-  /// default, mediacodec-copy, copies every frame back to the CPU, which
-  /// stutters on TV chips at 1080p60.
-  ///
-  /// Not vo=mediacodec_embed: it hands the decoder's raw buffer to Flutter's
-  /// texture, which ignores the buffer's crop. Decoders that pad a 720p frame
-  /// into a 1920x1088 buffer (Google TV Streamer) then show the picture in
-  /// one corner with the rest green. mpv applies the crop itself.
-  late final VideoController video = VideoController(
-    player,
-    configuration: _android
-        ? const VideoControllerConfiguration(vo: 'gpu', hwdec: 'mediacodec')
-        : const VideoControllerConfiguration(enableHardwareAcceleration: true),
-  );
+  late final VideoController video = VideoController(player, configuration: videoConfiguration);
 
   /// The channel last opened (set before the stream starts).
   Channel? current;
@@ -133,42 +179,13 @@ class LivePlayer {
   int _loginRev = -1; // AppController.loginRev when the stream was opened
   String _gatewayUrl = '';
 
-  Future<void> _configure() async {
-    final np = player.platform;
-    if (np is! NativePlayer) return;
-    final gw = AppController.instance.gateway;
-    final props = <String, String>{
-      'ytdl': 'no',
-      if (gw != null) 'http-proxy': gw.proxyUrl,
-      'network-timeout': '20',
-      'cache': 'yes',
-      'cache-secs': '20',
-      'demuxer-readahead-secs': '10',
-      'demuxer-max-bytes': _android ? '32MiB' : '64MiB',
-      'demuxer-max-back-bytes': _android ? '4MiB' : '16MiB',
-      'hls-bitrate': 'max',
-      'stream-lavf-o': 'reconnect=1,reconnect_streamed=1,reconnect_delay_max=5',
-      if (!_android) 'vd-lavc-threads': '0',
-      // Live TV: present frames on the audio clock and drop late ones
-      // instead of stalling, so a slow moment doesn't snowball into stutter.
-      'framedrop': 'vo',
-      // After running dry, refill 3 s before resuming (mpv default is 1 s),
-      // so a slow patch gives one short pause instead of constant stutter.
-      'cache-pause-wait': '3',
-      // Keep the stream cache in RAM; media_kit defaults to a disk cache,
-      // which is slow on TV flash storage.
-      'cache-on-disk': 'no',
-      // media_kit picks OpenSL ES, which reports its latency badly on TVs,
-      // leaving the sound out of step with the picture. AudioTrack reports
-      // exact playback timestamps (what mpv-android uses).
-      if (_android) 'ao': 'audiotrack,opensles',
-    };
-    for (final e in props.entries) {
-      try {
-        await np.setProperty(e.key, e.value);
-      } catch (_) {}
-    }
-  }
+  Future<void> _configure() => applyMpvProps(player, {
+        ...baseMpvProps(),
+        'cache-secs': '20',
+        'demuxer-readahead-secs': '10',
+        'demuxer-max-bytes': _android ? '32MiB' : '64MiB',
+        'demuxer-max-back-bytes': _android ? '4MiB' : '16MiB',
+      });
 
   /// Why the open channel can't be played; null while it plays or loads.
   final failure = ValueNotifier<String?>(null);
@@ -215,7 +232,7 @@ class LivePlayer {
     if (_disposed) return;
     _gatewayUrl = url;
     _loginRev = app.loginRev;
-    _resumeOnShow = _hidden;
+    _resumeOnShow = hidden;
     if (_resumeOnShow) {
       current = ch;
       return;

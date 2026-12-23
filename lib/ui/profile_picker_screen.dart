@@ -6,7 +6,7 @@ import 'package:flutter/services.dart';
 import '../core/app_controller.dart';
 import '../core/device.dart';
 import '../core/settings_store.dart';
-import 'channels_screen.dart';
+import 'home_screen.dart';
 import 'vpn_badge.dart';
 
 /// After connecting: asks who is watching when there is a choice (or a PIN),
@@ -14,7 +14,7 @@ import 'vpn_badge.dart';
 void openHome(BuildContext context) {
   final pick = AppController.instance.settings.needsProfilePick;
   Navigator.of(context)
-      .pushReplacement(MaterialPageRoute(builder: (_) => pick ? const ProfilePickerScreen() : const ChannelsScreen()));
+      .pushReplacement(MaterialPageRoute(builder: (_) => pick ? const ProfilePickerScreen() : const HomeScreen()));
 }
 
 /// Asks for [p]'s PIN if it has one. True when the profile may be opened.
@@ -34,7 +34,7 @@ class ProfilePickerScreen extends StatelessWidget {
     if (!await unlockProfile(context, p) || !context.mounted) return;
     await AppController.instance.switchProfile(p.id);
     if (!context.mounted) return;
-    Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => const ChannelsScreen()));
+    Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => const HomeScreen()));
   }
 
   @override

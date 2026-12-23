@@ -6,6 +6,7 @@ import 'dart:isolate';
 import 'package:ffi/ffi.dart';
 
 import 'epg.dart';
+import 'vod.dart';
 
 /// Bindings to the Go VPN core (piacore.dll / libpiacore.so).
 ///
@@ -28,6 +29,7 @@ class _Native {
         disconnect = l.lookupFunction<_VoidC, _VoidD>('PiaDisconnect'),
         loadEpg = l.lookupFunction<_StrOneArgC, _StrOneArgC>('PiaLoadEpg'),
         guideChannels = l.lookupFunction<_StrOneArgC, _StrOneArgC>('PiaGuideChannels'),
+        vodCatalog = l.lookupFunction<_StrOneArgC, _StrOneArgC>('PiaVodCatalog'),
         syncServerStart = l.lookupFunction<_StrOneArgC, _StrOneArgC>('SyncServerStart'),
         syncServerPublish = l.lookupFunction<_StrOneArgC, _StrOneArgC>('SyncServerPublish'),
         syncServerStatus = l.lookupFunction<_StrNoArgC, _StrNoArgC>('SyncServerStatus'),
@@ -43,6 +45,7 @@ class _Native {
   final _VoidD disconnect;
   final _StrOneArgC loadEpg;
   final _StrOneArgC guideChannels;
+  final _StrOneArgC vodCatalog;
   final _StrOneArgC syncServerStart, syncServerPublish, syncServerDecide, syncDiscover, syncPull, syncPullEpg;
   final _StrNoArgC syncServerStatus;
   final _FreeD _free;
@@ -181,6 +184,18 @@ class VpnCore {
           for (final c in (j['channels'] as List).cast<Map<String, dynamic>>())
             GuideChannel(c['id'] as String, [for (final n in (c['names'] as List? ?? const [])) '$n']),
         ];
+      });
+
+  /// Downloads the movie or series list through the tunnel and decodes it, all
+  /// on a background isolate.
+  static Future<VodCatalog> vodCatalog(VodKind kind, String requestJson) => Isolate.run(() {
+        final n = _Native.instance;
+        final p = requestJson.toNativeUtf8();
+        try {
+          return VodCatalog.decode(kind, n.take(n.vodCatalog(p)));
+        } finally {
+          malloc.free(p);
+        }
       });
 
   static Future<void> disconnect() => Isolate.run(() => _Native.instance.disconnect());

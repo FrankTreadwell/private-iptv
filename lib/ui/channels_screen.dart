@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../core/app_controller.dart';
 import '../core/device.dart';
@@ -18,6 +17,7 @@ import 'settings_screen.dart';
 import 'setup_screen.dart';
 import 'locals_screen.dart';
 import 'on_demand_section.dart';
+import 'search_box.dart';
 import 'sports_screen.dart';
 import 'sync_client_screen.dart';
 import 'sync_ui.dart';
@@ -51,7 +51,10 @@ List<_Special> _specialGroups(AppController app) {
 }
 
 class ChannelsScreen extends StatefulWidget {
-  const ChannelsScreen({super.key});
+  const ChannelsScreen({super.key, this.active = true});
+
+  /// False while Movies or TV Shows is showing (see HomeScreen).
+  final bool active;
 
   @override
   State<ChannelsScreen> createState() => _ChannelsScreenState();
@@ -78,7 +81,7 @@ class _ChannelsScreenState extends State<ChannelsScreen> with RebuildWhenVisible
       // the remote works straight away.
       _lifecycle = AppLifecycleListener(onResume: () {
         final pf = FocusManager.instance.primaryFocus;
-        if (mounted && (ModalRoute.of(context)?.isCurrent ?? false) && (pf == null || pf is FocusScopeNode)) {
+        if (mounted && widget.active && (ModalRoute.of(context)?.isCurrent ?? false) && (pf == null || pf is FocusScopeNode)) {
           _focusResults();
         }
       });
@@ -252,40 +255,12 @@ class _ChannelsScreenState extends State<ChannelsScreen> with RebuildWhenVisible
     }
   }
 
-  // A text field normally keeps the arrow keys (to move the cursor), which
-  // traps TV remotes in it. Here Down goes to the results and Up leaves the
-  // field; on TV, Left/Right leave it too. `ignoreTextFields: false` matters:
-  // by default a text field ignores directional focus requests.
-  Widget _searchField() => Shortcuts(
-        shortcuts: {
-          const SingleActivator(LogicalKeyboardKey.arrowDown): const DismissIntent(),
-          const SingleActivator(LogicalKeyboardKey.arrowUp):
-              const DirectionalFocusIntent(TraversalDirection.up, ignoreTextFields: false),
-          if (Device.isTv) ...{
-            const SingleActivator(LogicalKeyboardKey.arrowLeft):
-                const DirectionalFocusIntent(TraversalDirection.left, ignoreTextFields: false),
-            const SingleActivator(LogicalKeyboardKey.arrowRight):
-                const DirectionalFocusIntent(TraversalDirection.right, ignoreTextFields: false),
-          },
-          const SingleActivator(LogicalKeyboardKey.escape): const DismissIntent(),
-        },
-        child: Actions(
-          actions: {DismissIntent: CallbackAction<DismissIntent>(onInvoke: (_) => _focusResults())},
-          child: TextField(
-            controller: _search,
-            focusNode: _searchFocus,
-            onChanged: _onSearch,
-            textInputAction: TextInputAction.search,
-            onSubmitted: (_) => _focusResults(),
-            decoration: InputDecoration(
-              hintText: app.epg != null
-                  ? 'Search ${app.visiblePlaylist?.channels.length ?? 0} channels and the guide'
-                  : 'Search ${app.visiblePlaylist?.channels.length ?? 0} channels',
-              prefixIcon: const Icon(Icons.search),
-              border: InputBorder.none,
-            ),
-          ),
-        ),
+  Widget _searchField() => SearchBox(
+        controller: _search,
+        focusNode: _searchFocus,
+        hint: 'Search ${app.visiblePlaylist?.channels.length ?? 0} channels${app.epg != null ? ' and the guide' : ''}',
+        onChanged: _onSearch,
+        onDone: _focusResults,
       );
 
   Widget _favToggle() => IconButton(
@@ -473,7 +448,7 @@ class _ChannelsScreenState extends State<ChannelsScreen> with RebuildWhenVisible
       // Android: Back never closes the app from here (see _onBack).
       canPop: !Platform.isAndroid,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _onBack();
+        if (!didPop && widget.active) _onBack();
       },
       child: Scaffold(
         appBar: compact ? _compactAppBar(groups) : _wideAppBar(groups, wide),

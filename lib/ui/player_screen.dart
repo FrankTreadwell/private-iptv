@@ -11,6 +11,7 @@ import '../core/device.dart';
 import '../core/epg.dart';
 import '../core/m3u.dart';
 import 'favorite_button.dart';
+import 'lip_sync.dart';
 import 'live_player.dart';
 
 /// Plays channels strictly through the local VPN gateway.
@@ -72,40 +73,16 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _statsTimer = Timer.periodic(const Duration(seconds: 2), (_) => _readStats());
   }
 
-  // ---- Lip sync: a per-device audio delay, kept across channels and restarts ----
-  // (TVs and soundbars add their own audio processing delay that the player
-  // can't see.)
-
-  static double? _audioDelay;
-  static File get _delayFile => Platform.isWindows
-      ? File('${Platform.environment['APPDATA']}\\PrivateIPTV\\audio_delay.txt')
-      : File('${Directory.systemTemp.parent.path}/audio_delay.txt'); // app's private data dir
-
-  Future<void> _applyAudioDelay() async {
-    if (_audioDelay == null) {
-      try {
-        _audioDelay = double.tryParse((await _delayFile.readAsString()).trim()) ?? 0;
-      } catch (_) {
-        _audioDelay = 0;
-      }
-    }
-    final np = _player.platform;
-    if (np is NativePlayer) await np.setProperty('audio-delay', _audioDelay!.toStringAsFixed(2));
-  }
+  // ---- Lip sync (see LipSync) ----
 
   void _nudgeAudio(double d) {
-    _audioDelay = (((_audioDelay ?? 0) + d) * 100).roundToDouble() / 100;
-    _applyAudioDelay();
-    try {
-      _delayFile.writeAsStringSync(_audioDelay!.toStringAsFixed(2));
-    } catch (_) {}
+    LipSync.nudge(_player, d);
     setState(() {});
   }
 
   String get _delayLabel {
-    final d = _audioDelay ?? 0;
-    if (d == 0) return 'Sound out of sync? Left/Right to adjust';
-    return 'Sound ${(d.abs() * 1000).round()} ms ${d < 0 ? 'earlier' : 'later'} · Left/Right to adjust';
+    final l = LipSync.label;
+    return l == null ? 'Sound out of sync? Left/Right to adjust' : '$l · Left/Right to adjust';
   }
 
   // ---- Stream health: buffer length, download speed, stalls ----
@@ -151,7 +128,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   Future<void> _init() async {
     await _live.ready; // mpv properties (gateway proxy, caches…), see LivePlayer
-    await _applyAudioDelay();
+    await LipSync.apply(_player);
     _ready = true;
     // Handed over from the guide's preview already playing this channel:
     // carry on instead of reloading.

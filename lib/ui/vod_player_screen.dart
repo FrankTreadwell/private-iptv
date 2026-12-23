@@ -1,0 +1,513 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
+
+import '../core/app_controller.dart';
+import '../core/device.dart';
+import '../core/epg.dart' show hhmm, redactUrl;
+import '../core/vod.dart';
+import '../core/vod_library.dart';
+import 'lip_sync.dart';
+import 'subtitle_choice.dart';
+import 'vod_player.dart';
+
+/// Plays a movie or an episode through the VPN gateway (see PlayerScreen for
+/// the enforcement layers). Left/Right skip, OK pauses, Down opens the audio
+/// and subtitle choices.
+class VodPlayerScreen extends StatefulWidget {
+  const VodPlayerScreen({super.key, required this.what});
+  final VodPlayable what;
+
+  @override
+  State<VodPlayerScreen> createState() => _VodPlayerScreenState();
+}
+
+class _VodPlayerScreenState extends State<VodPlayerScreen> {
+  final app = AppController.instance;
+  final _vod = VodPlayer();
+  Player get _player => _vod.player;
+  final _focus = FocusNode();
+  final _subs = <StreamSubscription<Object?>>[];
+
+  bool _blocked = false;
+  bool _waiting = false; // for a connection reset
+  String? _err;
+  late int _loginRev = app.loginRev;
+  final _provider = VodLibrary.instance.provider;
+
+  @override
+  void initState() {
+    super.initState();
+    app.addListener(_onApp);
+    _vod.failure.addListener(_onFailure);
+    _vod.finished.addListener(_onFinished);
+    _subs
+      ..add(_player.stream.position.listen((_) {
+        if (mounted && _overlay) setState(() {});
+      }))
+      ..add(_player.stream.playing.listen((p) {
+        if (p && mounted) _poke(); // restart the hide countdown
+      }))
+      ..add(_player.stream.track.listen((t) => _showBitmapSubtitles(t.subtitle)));
+    _poke();
+    unawaited(_start());
+  }
+
+  Future<void> _start() async {
+    await _vod.ready;
+    await LipSync.apply(_player);
+    await _play();
+  }
+
+  Future<void> _play() async {
+    if (!mounted || app.resetting) return;
+    if (!app.vpnUp || app.gateway == null) {
+      await _vod.suspend();
+      if (mounted) setState(() => _blocked = true);
+      return;
+    }
+    setState(() {
+      _blocked = false;
+      _err = null;
+    });
+    try {
+      await _vod.open(widget.what);
+    } catch (e) {
+      if (mounted) setState(() => _err = e is StateError ? e.message : '$e');
+    }
+  }
+
+  void _onApp() {
+    if (!mounted) return;
+    if (app.resetting) {
+      setState(() {
+        _waiting = true;
+        _blocked = false;
+        _err = null;
+      });
+      return;
+    }
+    if (_waiting || _loginRev != app.loginRev) {
+      _waiting = false;
+      _loginRev = app.loginRev;
+      if (VodLibrary.instance.provider != _provider) {
+        unawaited(_vod.suspend());
+        setState(() => _err = 'The playlist was changed. Go back and pick the title again.');
+        return;
+      }
+      _play(); // continues where it was
+      return;
+    }
+    if (!app.vpnUp && !_blocked) {
+      unawaited(_vod.suspend()); // kill switch, UI side
+      setState(() => _blocked = true);
+    } else {
+      setState(() {});
+    }
+  }
+
+  void _onFailure() {
+    if (!mounted) return;
+    setState(() => _err = _vod.failure.value);
+  }
+
+  void _onFinished() {
+    if (!_vod.finished.value || !mounted) return;
+    // Also closes an open audio/subtitle dialog.
+    final route = ModalRoute.of(context);
+    Navigator.of(context)
+      ..popUntil((r) => r == route || r.isFirst)
+      ..pop();
+  }
+
+  /// Picture-based subtitles (Blu-ray, DVD, broadcast) can't be drawn as text
+  /// by media_kit; mpv draws those itself.
+  void _showBitmapSubtitles(SubtitleTrack t) {
+    final np = _player.platform;
+    if (np is! NativePlayer) return;
+    final bitmap = RegExp('pgs|dvd|dvb|xsub|vobsub').hasMatch(t.codec ?? '');
+    np.setProperty('sub-visibility', bitmap ? 'yes' : 'no').catchError((_) {});
+  }
+
+  // ---- Skipping: presses add up, then one seek ----
+
+  Duration? _seekTo;
+  Timer? _seekTimer;
+
+  void _skip(Duration by) {
+    if (_blocked || _waiting || _err != null || _player.state.duration <= Duration.zero) return;
+    final end = _player.state.duration;
+    var to = (_seekTo ?? _vod.position) + by;
+    if (to < Duration.zero) to = Duration.zero;
+    if (to > end) to = end;
+    setState(() => _seekTo = to);
+    _seekTimer?.cancel();
+    _seekTimer = Timer(const Duration(milliseconds: 400), _commitSeek);
+    _poke();
+  }
+
+  Future<void> _commitSeek() async {
+    _seekTimer?.cancel();
+    final to = _seekTo;
+    if (to == null) return;
+    await _vod.seek(to);
+    if (mounted && _seekTo == to) setState(() => _seekTo = null);
+  }
+
+  // ---- Overlay ----
+
+  bool _overlay = true;
+  bool _menu = false;
+  Timer? _hideTimer;
+
+  void _poke() {
+    _hideTimer?.cancel();
+    _hideTimer = Timer(const Duration(seconds: 5), () {
+      if (mounted && !_blocked && _err == null && _seekTo == null && _player.state.playing) setState(() => _overlay = false);
+    });
+    if (!_overlay) setState(() => _overlay = true);
+  }
+
+  void _hideOverlay() {
+    _hideTimer?.cancel();
+    if (_overlay) setState(() => _overlay = false);
+  }
+
+  void _playPause() {
+    _player.playOrPause();
+    _poke();
+  }
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent e) {
+    if (e is KeyUpEvent) return KeyEventResult.ignored;
+    final k = e.logicalKey;
+    // Back belongs to PopScope (see PlayerScreen).
+    if (k == LogicalKeyboardKey.goBack || k == LogicalKeyboardKey.browserBack) return KeyEventResult.ignored;
+    final held = e is KeyRepeatEvent;
+    if (k == LogicalKeyboardKey.arrowLeft || k == LogicalKeyboardKey.mediaRewind) {
+      _skip(Duration(seconds: held ? -30 : -10));
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.arrowRight || k == LogicalKeyboardKey.mediaFastForward) {
+      _skip(Duration(seconds: held ? 30 : 10));
+      return KeyEventResult.handled;
+    }
+    if (held) return KeyEventResult.handled;
+    if (k == LogicalKeyboardKey.select || k == LogicalKeyboardKey.enter) {
+      if (_err != null || _blocked) {
+        _play();
+      } else {
+        _playPause();
+      }
+    } else if (k == LogicalKeyboardKey.space || k == LogicalKeyboardKey.mediaPlayPause) {
+      _playPause();
+    } else if (k == LogicalKeyboardKey.mediaPlay) {
+      _player.play();
+    } else if (k == LogicalKeyboardKey.mediaPause) {
+      _player.pause();
+      _poke();
+    } else if (k == LogicalKeyboardKey.arrowDown || k == LogicalKeyboardKey.contextMenu) {
+      _openMenu();
+    } else if (k == LogicalKeyboardKey.arrowUp || k == LogicalKeyboardKey.info) {
+      _poke();
+    } else if (k == LogicalKeyboardKey.escape && !Platform.isAndroid) {
+      Navigator.of(context).pop();
+    } else {
+      return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
+  }
+
+  Future<void> _openMenu() async {
+    if (_menu) return;
+    _menu = true;
+    _poke();
+    await showDialog<void>(context: context, builder: (_) => _TrackMenu(player: _player));
+    _menu = false;
+    if (mounted) {
+      _focus.requestFocus();
+      _poke();
+    }
+  }
+
+  @override
+  void dispose() {
+    app.removeListener(_onApp);
+    _hideTimer?.cancel();
+    _seekTimer?.cancel();
+    for (final s in _subs) {
+      s.cancel();
+    }
+    _focus.dispose();
+    _vod.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final show = _overlay || _blocked || _err != null;
+    return PopScope(
+      // TV: Back first hides the overlay, the next Back leaves.
+      canPop: !(Device.isTv && _overlay && !_blocked && _err == null && _player.state.playing),
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _hideOverlay();
+      },
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        body: Focus(
+          autofocus: true,
+          focusNode: _focus,
+          onKeyEvent: _onKey,
+          child: MouseRegion(
+            cursor: show ? SystemMouseCursors.basic : SystemMouseCursors.none,
+            onHover: (_) => _poke(),
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => _overlay ? _hideOverlay() : _poke(),
+              onDoubleTap: _playPause,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (!_blocked) Video(controller: _vod.video, controls: NoVideoControls),
+                  if (!_blocked && _err == null)
+                    StreamBuilder<bool>(
+                      stream: _player.stream.buffering,
+                      initialData: _player.state.buffering,
+                      builder: (_, s) =>
+                          s.data == true || _waiting ? const Center(child: CircularProgressIndicator(color: Colors.white70)) : const SizedBox.shrink(),
+                    ),
+                  IgnorePointer(
+                    ignoring: !show,
+                    child: AnimatedOpacity(
+                      opacity: show ? 1 : 0,
+                      duration: const Duration(milliseconds: 250),
+                      // The remote's keys are handled above; focus stays on the video.
+                      child: ExcludeFocus(child: Column(children: [_topBar(), const Spacer(), if (!_blocked && _err == null) _bottomBar()])),
+                    ),
+                  ),
+                  if (_waiting) Align(alignment: const Alignment(0, 0.25), child: Text(app.busyText ?? 'Resetting the connection…', style: _dim)),
+                  if (_blocked)
+                    _message(Icons.vpn_lock, 'VPN is ${app.vpn.state} — playback blocked', app.vpnUp ? 'Resume' : null)
+                  else if (_err != null)
+                    _message(Icons.error_outline, redactUrl(_err!), 'Try again'),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  static const _dim = TextStyle(color: Colors.white70, fontSize: 15);
+  static const _shade = [Color(0xCC000000), Color(0x00000000)];
+
+  Widget _message(IconData icon, String text, String? action) => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, color: Colors.redAccent, size: 56),
+              const SizedBox(height: 12),
+              Text(text, textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontSize: 18)),
+              const SizedBox(height: 16),
+              if (action != null)
+                ExcludeFocus(child: FilledButton(onPressed: _play, child: Text(Device.isTv ? 'Press OK: $action' : action)))
+              else
+                const Text('Waiting for the tunnel…', style: _dim),
+            ],
+          ),
+        ),
+      );
+
+  Widget _topBar() => DecoratedBox(
+        decoration: const BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: _shade)),
+        child: SafeArea(
+          bottom: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(4, 4, 16, 24),
+            child: Row(
+              children: [
+                IconButton(color: Colors.white, tooltip: 'Back', icon: const Icon(Icons.arrow_back), onPressed: () => Navigator.of(context).pop()),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(widget.what.title,
+                          style: const TextStyle(color: Colors.white, fontSize: 18), maxLines: 1, overflow: TextOverflow.ellipsis),
+                      if (widget.what.subtitle.isNotEmpty) Text(widget.what.subtitle, style: _dim, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+  Widget _bottomBar() {
+    final total = _player.state.duration;
+    final at = _seekTo ?? _vod.position;
+    final left = total - at;
+    final ms = total.inMilliseconds.toDouble();
+    return DecoratedBox(
+      decoration: const BoxDecoration(gradient: LinearGradient(begin: Alignment.bottomCenter, end: Alignment.topCenter, colors: _shade)),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 32, 16, 12),
+          child: Column(
+            children: [
+              if (total > Duration.zero) ...[
+                Row(
+                  children: [
+                    Text(clock(at), style: _dim),
+                    Expanded(
+                      child: Slider(
+                        max: ms,
+                        value: at.inMilliseconds.toDouble().clamp(0, ms),
+                        onChanged: (v) {
+                          _seekTimer?.cancel();
+                          setState(() => _seekTo = Duration(milliseconds: v.round()));
+                          _poke();
+                        },
+                        onChangeEnd: (_) => _commitSeek(),
+                      ),
+                    ),
+                    Text(clock(total), style: _dim),
+                  ],
+                ),
+              ],
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  _button(Icons.replay_10, 'Back 10 seconds', () => _skip(const Duration(seconds: -10))),
+                  StreamBuilder<bool>(
+                    stream: _player.stream.playing,
+                    initialData: _player.state.playing,
+                    builder: (_, s) => _button(s.data == true ? Icons.pause : Icons.play_arrow, s.data == true ? 'Pause' : 'Play', _playPause, size: 40),
+                  ),
+                  _button(Icons.forward_10, 'Forward 10 seconds', () => _skip(const Duration(seconds: 10))),
+                  const SizedBox(width: 16),
+                  _button(Icons.subtitles_outlined, 'Audio and subtitles', _openMenu),
+                ],
+              ),
+              Text(
+                [
+                  if (total > Duration.zero) 'Ends at ${hhmm(DateTime.now().add(left))}',
+                  if (Device.isTv) 'Left/Right skip · OK pause · Down audio and subtitles',
+                ].join('   '),
+                style: _dim,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _button(IconData icon, String tip, VoidCallback onPressed, {double size = 28}) =>
+      IconButton(color: Colors.white, iconSize: size, tooltip: tip, icon: Icon(icon), onPressed: onPressed);
+}
+
+/// Audio track, subtitles and sound delay. A plain list, so a remote works.
+class _TrackMenu extends StatefulWidget {
+  const _TrackMenu({required this.player});
+  final Player player;
+
+  @override
+  State<_TrackMenu> createState() => _TrackMenuState();
+}
+
+class _TrackMenuState extends State<_TrackMenu> {
+  Player get p => widget.player;
+
+  static String _label(int n, String? title, String? language, String? codec) {
+    final parts = [
+      if (language != null && language.isNotEmpty) language.toUpperCase(),
+      if (title != null && title.isNotEmpty) title,
+    ];
+    return '${parts.isEmpty ? 'Track $n' : parts.join(' · ')}${codec == null || codec.isEmpty ? '' : '  ($codec)'}';
+  }
+
+  Widget _row(String text, bool on, VoidCallback onTap, {bool autofocus = false}) => ListTile(
+        dense: true,
+        autofocus: autofocus,
+        leading: Icon(on ? Icons.radio_button_checked : Icons.radio_button_off),
+        title: Text(text),
+        onTap: onTap,
+      );
+
+  @override
+  Widget build(BuildContext context) => StreamBuilder<Object>(
+        stream: p.stream.track,
+        builder: (context, _) {
+          final head = Theme.of(context).textTheme.titleSmall;
+          bool real(String id) => id != 'auto' && id != 'no';
+          final audio = p.state.tracks.audio.where((t) => real(t.id)).toList();
+          final subs = p.state.tracks.subtitle.where((t) => real(t.id)).toList();
+          final now = p.state.track;
+          return AlertDialog(
+            title: const Text('Audio and subtitles'),
+            contentPadding: const EdgeInsets.symmetric(vertical: 12),
+            content: SizedBox(
+              width: 420,
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  Padding(padding: const EdgeInsets.symmetric(horizontal: 16), child: Text('Audio', style: head)),
+                  if (audio.isEmpty) const ListTile(dense: true, title: Text('No audio tracks yet')),
+                  for (final (i, t) in audio.indexed)
+                    _row(
+                      _label(i + 1, t.title, t.language, t.codec),
+                      // "auto" is mpv's own pick: usually the first track.
+                      now.audio.id == t.id || now.audio.id == 'auto' && (t.isDefault ?? false),
+                      () => p.setAudioTrack(t),
+                      autofocus: i == 0,
+                    ),
+                  const SizedBox(height: 8),
+                  Padding(padding: const EdgeInsets.symmetric(horizontal: 16), child: Text('Subtitles', style: head)),
+                  _row('Off', !real(now.subtitle.id), () {
+                    SubtitleChoice.save(null);
+                    p.setSubtitleTrack(SubtitleTrack.no());
+                  }, autofocus: audio.isEmpty),
+                  if (subs.isEmpty && audio.isNotEmpty)
+                    const ListTile(
+                      dense: true,
+                      title: Text("This copy has no subtitles to turn on. Any text you see is part of the picture and can't be turned off."),
+                    ),
+                  for (final (i, t) in subs.indexed)
+                    _row(_label(i + 1, t.title, t.language, t.codec), now.subtitle.id == t.id, () {
+                      SubtitleChoice.save(t);
+                      p.setSubtitleTrack(t);
+                    }),
+                  const SizedBox(height: 8),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: Text('Sound delay: ${LipSync.label ?? 'none'}', style: head),
+                  ),
+                  ListTile(
+                    dense: true,
+                    leading: const Icon(Icons.remove),
+                    title: const Text('Sound earlier'),
+                    onTap: () => setState(() => LipSync.nudge(p, -0.05)),
+                  ),
+                  ListTile(
+                    dense: true,
+                    leading: const Icon(Icons.add),
+                    title: const Text('Sound later'),
+                    onTap: () => setState(() => LipSync.nudge(p, 0.05)),
+                  ),
+                ],
+              ),
+            ),
+            actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close'))],
+          );
+        },
+      );
+}

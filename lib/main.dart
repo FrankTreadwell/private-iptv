@@ -23,10 +23,10 @@ Future<void> main(List<String> args) async {
     FocusManager.instance.highlightStrategy = FocusHighlightStrategy.alwaysTraditional;
   }
   if (Platform.isAndroid) {
-    // Logos are tiny; the default 100 MB decoded-image cache is far too much
-    // for a TV with ~600 MB free.
+    // The default 100 MB decoded-image cache is far too much for a TV with
+    // ~600 MB free. Logos are tiny; a screen of posters is about 15 MB.
     PaintingBinding.instance.imageCache
-      ..maximumSizeBytes = 24 << 20
+      ..maximumSizeBytes = 40 << 20
       ..maximumSize = 400;
   }
   LivePlayer.init();

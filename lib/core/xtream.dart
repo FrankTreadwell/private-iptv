@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'm3u.dart';
+import 'settings_store.dart';
 
 /// Xtream Codes "player_api.php" client logic. This is what TiviMate, IPTV
 /// Smarters etc. use; many providers now block the plain get.php M3U download
@@ -14,6 +15,14 @@ class Xtream {
   /// e.g. http://provider.example:8080 (see Settings.normalizeServer).
   final String base;
   final String user, pass;
+
+  /// The API behind [s]: a provider login, or a get.php link. Null for a
+  /// plain M3U link (or incomplete settings).
+  static Xtream? of(Settings s) {
+    if (s.source != PlaylistSource.login) return fromM3uUrl(s.playlistUrl);
+    if (s.effectivePlaylistUrl.isEmpty) return null;
+    return Xtream(Settings.normalizeServer(s.iptvServer), s.iptvUser, s.iptvPass);
+  }
 
   /// Recognises an Xtream playlist link
   /// (http://host:port/get.php?username=U&password=P&...) so it can be loaded
@@ -37,9 +46,17 @@ class Xtream {
   String get vodStreamsUrl => _api({'action': 'get_vod_streams'});
   String get seriesCategoriesUrl => _api({'action': 'get_series_categories'});
   String get seriesUrl => _api({'action': 'get_series'});
+  String vodInfoUrl(String id) => _api({'action': 'get_vod_info', 'vod_id': id});
+  String seriesInfoUrl(String id) => _api({'action': 'get_series_info', 'series_id': id});
   String get xmltvUrl => '$base/xmltv.php?${Uri(queryParameters: {'username': user, 'password': pass}).query}';
 
   String streamUrl(Object id, String ext) => '$base/live/${Uri.encodeComponent(user)}/${Uri.encodeComponent(pass)}/$id.$ext';
+
+  /// On-demand files; [ext] is the title's own container ("mp4", "mkv").
+  String movieUrl(String id, String ext) => _file('movie', id, ext);
+  String episodeUrl(String id, String ext) => _file('series', id, ext);
+  String _file(String kind, String id, String ext) =>
+      '$base/$kind/${Uri.encodeComponent(user)}/${Uri.encodeComponent(pass)}/${Uri.encodeComponent(id)}.${ext.isEmpty ? 'mp4' : Uri.encodeComponent(ext)}';
 
   /// Validates the login response. Returns the stream container to use
   /// ("ts" preferred, "m3u8" if that is all the account allows).

@@ -48,6 +48,11 @@ func SyncPullEpg(req *C.char) *C.char { return C.CString(syncsvc.EPGPullJSON(C.G
 //export PiaGuideChannels
 func PiaGuideChannels(url *C.char) *C.char { return C.CString(vpn.GuideChannelsJSON(C.GoString(url))) }
 
+// PiaVodCatalog loads the movie or series list through the tunnel. Blocking.
+//
+//export PiaVodCatalog
+func PiaVodCatalog(req *C.char) *C.char { return C.CString(vpn.VodCatalogJSON(C.GoString(req))) }
+
 // ---- PC <-> Android settings sync (see syncsvc) ----
 
 //export SyncServerStart
