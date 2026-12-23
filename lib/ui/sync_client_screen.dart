@@ -37,7 +37,7 @@ class _SyncClientScreenState extends State<SyncClientScreen> {
   }
 
   void _maybeConnect() {
-    if (!widget.autoConnect || !mounted || !app.settings.complete || app.busy || app.vpnUp) return;
+    if (!widget.autoConnect || !mounted || !app.settings.complete || app.busy || app.online) return;
     // One automatic attempt per set of settings: if it fails, the next
     // change from the PC (e.g. fixed password) retries by itself.
     final fp = app.settings.vpnFingerprint + app.settings.playlistFingerprint;

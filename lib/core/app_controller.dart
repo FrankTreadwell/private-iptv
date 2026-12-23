@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
@@ -80,16 +81,135 @@ class AppController extends ChangeNotifier {
     settings = next;
     await (publish ? SettingsStore.save(next) : SettingsStore.saveQuietly(next));
     notifyListeners();
-    if (!vpnUp || busy) return; // not connected yet: the start screen connects with these
-    if (next.vpnFingerprint != old.vpnFingerprint) {
-      await disconnect();
-      await connectAndLoad(next);
-    } else if (next.playlistFingerprint != old.playlistFingerprint) {
-      await reloadPlaylist();
+    // Not connected yet: the start screen connects with these. A connect that
+    // is already running notices the change itself (see _connectLatest).
+    if (!_online) return;
+    if (_loginPending) {
+      _retries = 0; // new settings: don't wait out an earlier failure
+      _retryTimer?.cancel();
+      _catchUp();
     } else if (next.guideFingerprint != old.guideFingerprint) {
-      await loadEpg();
+      unawaited(loadEpg());
     }
   }
+
+  // ---- Changing logins while running ----
+
+  /// True while [resetConnections] replaces the tunnel. The players are
+  /// stopped and start again by themselves when it ends.
+  bool resetting = false;
+
+  /// Set by the UI: closes every open stream (they resume after the reset).
+  Future<void> Function()? stopStreams;
+
+  /// Goes up whenever the channels come from a different login, so anything
+  /// still playing with the old one must be reopened.
+  int loginRev = 0;
+
+  /// Connected, and not disconnected by the user since.
+  bool _online = false;
+  bool get online => _online;
+  int _disconnects = 0; // so a connect in progress notices a Disconnect
+
+  /// The settings the running tunnel and the loaded channels were made with.
+  /// They fall behind [settings] when a change arrives while busy.
+  String _vpnApplied = '', _playlistApplied = '';
+  Timer? _retryTimer;
+  int _retries = 0;
+  static const _maxRetries = 8;
+
+  bool get _loginPending => settings.vpnFingerprint != _vpnApplied || settings.playlistFingerprint != _playlistApplied;
+
+  /// Applies a login change that hasn't taken effect yet. Does nothing while
+  /// busy: every busy operation calls this again when it ends.
+  void _catchUp() {
+    if (!_online || busy || (_retryTimer?.isActive ?? false)) return;
+    if (vpnUp && !_loginPending) return;
+    // After a failed attempt that did get a fresh tunnel, only the channel
+    // list is missing.
+    if (_retries > 0 && vpnUp && settings.vpnFingerprint == _vpnApplied) {
+      unawaited(reloadPlaylist());
+    } else if (_loginPending || _retries > 0) {
+      unawaited(resetConnections());
+    }
+  }
+
+  /// Schedules another attempt after a failure (5 s, 10 s, … 60 s).
+  void _afterAttempt(bool ok) {
+    _retryTimer?.cancel();
+    if (ok) {
+      _retries = 0;
+      _catchUp(); // something may have changed meanwhile
+    } else if (_online && _retries < _maxRetries) {
+      _retryTimer = Timer(Duration(seconds: min(5 << _retries++, 60)), () {
+        _retryTimer = null;
+        _catchUp();
+      });
+    }
+  }
+
+  /// Drops every stream and the VPN tunnel, connects a fresh one (another PIA
+  /// server if the region has one) and reloads the channels with the current
+  /// login. Runs by itself when the login changes; also a button. Nothing can
+  /// play in between: the gateway refuses everything without a tunnel.
+  Future<bool> resetConnections({bool reloadChannels = true}) async {
+    if (busy || !settings.complete) return false;
+    resetting = true;
+    _retryTimer?.cancel();
+    _online = true;
+    _setBusy('Resetting the connection…');
+    var ok = false;
+    try {
+      await stopStreams?.call();
+      // Let the closed streams reach the provider through the old tunnel, or
+      // it may go on counting them against the account's connection limit.
+      await Future<void>.delayed(streamCloseDelay);
+      await disconnectVpn();
+      _apply(vpnStatus());
+      ok = await _connectLatest(reloadChannels: reloadChannels);
+    } catch (e) {
+      error = '$e';
+    } finally {
+      resetting = false;
+      _setBusy(null);
+    }
+    _afterAttempt(ok);
+    return ok;
+  }
+
+  /// [c] as it is in the loaded playlist. Screens keep channel lists from when
+  /// they were opened, whose URLs may contain a login that has been replaced.
+  Channel currentChannel(Channel c) {
+    final pl = playlist;
+    if (pl == null || (c.index < pl.channels.length && identical(pl.channels[c.index], c))) return c;
+    if (!identical(_byKeyFor, pl)) {
+      _byKeyFor = pl;
+      _byKey = {};
+      for (final x in pl.channels) {
+        (_byKey[x.favKey] ??= []).add(x);
+      }
+    }
+    final same = _byKey[c.favKey];
+    if (same == null) return c;
+    // Several channels can share a name: prefer the same stream id.
+    String id(Channel x) => Uri.tryParse(x.url)?.pathSegments.lastOrNull ?? '';
+    return same.length == 1 ? same.first : same.firstWhere((x) => id(x) == id(c), orElse: () => same.first);
+  }
+
+  Playlist? _byKeyFor;
+  Map<String, List<Channel>> _byKey = const {};
+
+  // Replaced in tests.
+  @visibleForTesting
+  Future<VpnStatus> Function({required String username, required String password, required String region}) connectVpn = VpnCore.connect;
+  @visibleForTesting
+  Future<void> Function() disconnectVpn = VpnCore.disconnect;
+  @visibleForTesting
+  VpnStatus Function() vpnStatus = VpnCore.status;
+  @visibleForTesting
+  late Future<Playlist> Function(Settings) downloadPlaylist = _loadPlaylist;
+  @visibleForTesting
+  Duration streamCloseDelay = const Duration(milliseconds: 500);
 
   void _setBusy(String? text) {
     busy = text != null;
@@ -101,68 +221,129 @@ class AppController extends ChangeNotifier {
   Future<bool> connectAndLoad(Settings s) async {
     if (s.syncState.isEmpty) s.syncState = settings.syncState; // keep sync key/pairing
     settings = s;
-    error = null;
     await SettingsStore.save(s);
     _setBusy('Connecting to PIA…');
+    var ok = false;
     try {
-      final st = await VpnCore.connect(username: s.username, password: s.password, region: s.region);
+      ok = await _connectLatest();
+    } finally {
+      _setBusy(null);
+    }
+    if (ok) _afterAttempt(true);
+    return ok;
+  }
+
+  /// Connects and loads the channels with [settings]. If those are replaced
+  /// meanwhile (a phone/TV starts with its saved login while the PC is sending
+  /// a new one), starts over with the new ones instead of ending up on the old.
+  Future<bool> _connectLatest({bool reloadChannels = true}) async {
+    final disconnects = _disconnects;
+    for (;;) {
+      final s = settings;
+      final vf = s.vpnFingerprint, pf = s.playlistFingerprint;
+      error = null;
+      final ok = await _connectOnce(s, vf, pf, reloadChannels: reloadChannels);
+      if (disconnects != _disconnects) {
+        // Disconnect was pressed meanwhile: it wins.
+        _online = false;
+        await disconnectVpn();
+        _apply(vpnStatus());
+        return false;
+      }
+      if (settings.vpnFingerprint == vf && settings.playlistFingerprint == pf) return ok;
+      reloadChannels = true;
+    }
+  }
+
+  Future<bool> _connectOnce(Settings s, String vf, String pf, {required bool reloadChannels}) async {
+    try {
+      final st = await connectVpn(username: s.username, password: s.password, region: s.region);
       _apply(st);
+      _startPolling(); // also after a failure: the status must stay current
       if (!st.healthy) {
         error = st.error ?? 'VPN connection failed';
         return false;
       }
-      _startPolling();
-      _setBusy('Loading channels through VPN…');
-      playlist = await _loadPlaylist(s);
-      if (playlist!.channels.isEmpty) {
-        error = 'The playlist contained no channels.';
-        return false;
+      _vpnApplied = vf;
+      if (reloadChannels) {
+        _setBusy('Loading channels through VPN…');
+        final pl = await downloadPlaylist(s);
+        if (pl.channels.isEmpty) {
+          error = 'The playlist contained no channels.';
+          return false;
+        }
+        _setPlaylist(pl, pf);
+        await _carryOver();
       }
-      await _carryOver();
+      _online = true;
       unawaited(loadEpg());
       return true;
     } catch (e) {
       error = '$e';
       return false;
-    } finally {
-      _setBusy(null);
     }
   }
 
+  void _setPlaylist(Playlist pl, String fingerprint) {
+    playlist = pl;
+    if (fingerprint == _playlistApplied) return;
+    _playlistApplied = fingerprint;
+    loginRev++;
+  }
+
   Future<void> reloadPlaylist() async {
-    if (!vpnUp) return;
+    if (!vpnUp || busy) return;
     _setBusy('Reloading channels through VPN…');
+    final s = settings;
+    final pf = s.playlistFingerprint;
+    var ok = false;
     try {
-      playlist = await _loadPlaylist(settings);
+      final pl = await downloadPlaylist(s);
+      if (pl.channels.isEmpty) throw StateError('The playlist contained no channels.');
+      _setPlaylist(pl, pf);
       await _carryOver();
+      error = null;
+      ok = true;
     } catch (e) {
       error = '$e';
     } finally {
       _setBusy(null);
     }
+    // A failed plain refresh changes nothing; a pending login change is retried.
+    _afterAttempt(ok || !_loginPending);
     unawaited(loadEpg());
   }
 
-  /// Switches to a different playlist while staying connected. The new list is
-  /// downloaded (through the VPN) before anything is replaced, so a bad URL
-  /// leaves the current channels in place. Returns an error message or null.
+  /// Switches to a different playlist or login. The new list is downloaded
+  /// (through the VPN) before anything is replaced, so a bad URL leaves the
+  /// current channels in place. Then all connections are reset, so nothing
+  /// keeps using the old login. Returns an error message or null.
   Future<String?> changePlaylist(PlaylistSourceValue v) async {
     if (!vpnUp) return 'VPN is not connected';
+    if (busy) return 'Still busy; try again in a moment.';
     final probe = Settings()..apply(v);
     final url = probe.effectivePlaylistUrl;
     if (url.isEmpty) return 'Playlist details are incomplete';
+    var changed = false;
     _setBusy('Loading new playlist through VPN…');
     try {
-      final pl = await _loadPlaylist(probe);
+      final pl = await downloadPlaylist(probe);
       if (pl.channels.isEmpty) return 'That playlist contained no channels.';
-      playlist = pl;
       settings.apply(v);
+      changed = settings.playlistFingerprint != _playlistApplied;
+      _setPlaylist(pl, settings.playlistFingerprint);
       _carryOverAll(pl.channels);
       await SettingsStore.save(settings);
     } catch (e) {
       return '$e';
     } finally {
       _setBusy(null);
+    }
+    if (changed) {
+      if (!await resetConnections(reloadChannels: false)) {
+        return 'The new login is saved, but the VPN could not reconnect: ${error ?? 'unknown error'}. Trying again by itself.';
+      }
+      return null;
     }
     unawaited(loadEpg());
     return null;
@@ -516,16 +697,20 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> disconnect() async {
+    _online = false;
+    _disconnects++;
+    _retryTimer?.cancel();
+    _retries = 0;
     _epgRefresh?.cancel();
     _poll?.cancel();
     _poll = null;
-    await VpnCore.disconnect();
-    _apply(VpnCore.status());
+    await disconnectVpn();
+    _apply(vpnStatus());
   }
 
   void _startPolling() {
     _poll?.cancel();
-    _poll = Timer.periodic(const Duration(seconds: 1), (_) => _apply(VpnCore.status()));
+    _poll = Timer.periodic(const Duration(seconds: 1), (_) => _apply(vpnStatus()));
   }
 
   void _apply(VpnStatus st) {

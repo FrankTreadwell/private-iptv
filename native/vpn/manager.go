@@ -60,6 +60,7 @@ type Manager struct {
 	token   string
 	tokenAt time.Time
 	regions []Region
+	lastCN  string // server used last; a new tunnel tries the others first
 }
 
 func NewManager() *Manager {
@@ -162,6 +163,23 @@ func (m *Manager) Disconnect() {
 	m.dropLocked()
 	m.setErr(nil)
 	m.token = ""
+	m.regions = nil
+}
+
+// rotateServers moves the server used last to the end, so a fresh tunnel comes
+// out of a different address when the region has more than one server (an IPTV
+// provider may be refusing the old one).
+func rotateServers(servers []WGServer, lastCN string) []WGServer {
+	out := make([]WGServer, 0, len(servers))
+	var last []WGServer
+	for _, s := range servers {
+		if lastCN != "" && s.CN == lastCN {
+			last = append(last, s)
+		} else {
+			out = append(out, s)
+		}
+	}
+	return append(out, last...)
 }
 
 func (m *Manager) establishLocked(ctx context.Context) error {
@@ -186,7 +204,7 @@ func (m *Manager) establishLocked(ctx context.Context) error {
 	}
 
 	var lastErr error
-	for _, srv := range region.Servers.WG {
+	for _, srv := range rotateServers(region.Servers.WG, m.lastCN) {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -209,6 +227,7 @@ func (m *Manager) establishLocked(ctx context.Context) error {
 			continue
 		}
 		m.tun.Store(t)
+		m.lastCN = srv.CN
 		m.setErr(nil)
 		m.setState(StateConnected)
 		return nil

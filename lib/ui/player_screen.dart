@@ -49,7 +49,6 @@ class _PlayerScreenState extends State<PlayerScreen> {
   bool _blocked = false;
   String? _err;
   bool _ready = false;
-  StreamSubscription<String>? _errSub;
   final _focus = FocusNode();
 
   Channel get _ch => widget.channels[_index];
@@ -58,18 +57,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
   void initState() {
     super.initState();
     app.addListener(_onApp);
-    // mpv also reports harmless notices here (e.g. "stream is not seekable…
-    // --force-seekable=yes" on every live stream). Only show messages while
-    // nothing is playing; a real failure leaves the screen black anyway.
-    _errSub = _player.stream.error.listen((e) {
-      if (!mounted || _player.state.playing || _isNoise(e)) return;
-      setState(() => _err = e);
-    });
-    // Once video plays: clear any earlier message and restart the hide
-    // countdown (loading can take longer than the countdown).
+    _live.failure.addListener(_onFailure);
+    _err = _live.failure.value;
+    // Restart the hide countdown (loading can take longer than it).
     _playingSub = _player.stream.playing.listen((p) {
       if (!p || !mounted) return;
-      if (_err != null) setState(() => _err = null);
       _poke();
     });
     _clock = Timer.periodic(const Duration(seconds: 30), (_) {
@@ -152,9 +144,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   StreamSubscription<bool>? _playingSub;
 
-  static bool _isNoise(String e) {
-    final s = e.toLowerCase();
-    return s.contains('seekable') || s.contains('cache') && s.contains('enabled');
+  /// The stream couldn't be opened (or a new one is being tried: null).
+  void _onFailure() {
+    if (mounted) setState(() => _err = _live.failure.value);
   }
 
   Future<void> _init() async {
@@ -167,35 +159,54 @@ class _PlayerScreenState extends State<PlayerScreen> {
     await _play();
   }
 
+  /// The connections are being reset; the channel comes back afterwards.
+  bool _waiting = false;
+  late int _loginRev = app.loginRev;
+
   void _onApp() {
+    if (!mounted) return;
+    if (app.resetting) {
+      // The streams were stopped by the reset.
+      setState(() {
+        _waiting = true;
+        _blocked = false;
+        _err = null;
+      });
+      return;
+    }
+    if (_waiting || _loginRev != app.loginRev) {
+      // Reset done, or the channels now come from another login. Without a
+      // tunnel this shows "blocked", and the next successful reset resumes.
+      _waiting = false;
+      _loginRev = app.loginRev;
+      _play();
+      return;
+    }
     if (!app.vpnUp && !_blocked) {
       _player.stop(); // kill switch, UI side
       setState(() => _blocked = true);
-    } else if (mounted) {
+    } else {
       setState(() {});
     }
   }
 
   Future<void> _play() async {
-    if (!_ready) return;
-    final gw = app.gateway;
-    if (!app.vpnUp || gw == null) {
+    if (!_ready || app.resetting) return;
+    if (!app.vpnUp || app.gateway == null) {
       await _player.stop();
+      if (!mounted) return;
       setState(() => _blocked = true);
-      return;
-    }
-    final String url;
-    try {
-      url = gw.stream(_ch.url);
-    } catch (e) {
-      setState(() => _err = '$e');
       return;
     }
     setState(() {
       _blocked = false;
       _err = null;
     });
-    await _live.open(_ch, url);
+    try {
+      await _live.open(_ch);
+    } catch (e) {
+      if (mounted) setState(() => _err = '$e');
+    }
   }
 
   void _step(int d) {
@@ -247,7 +258,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
       // handling the key here too would pop two screens.
       Navigator.of(context).pop();
     } else if (k == LogicalKeyboardKey.select || k == LogicalKeyboardKey.enter) {
-      if (!wasHidden) _player.playOrPause(); // OK: first press just shows the info
+      if (_err != null) {
+        app.resetConnections(); // see _failed
+      } else if (!wasHidden) {
+        _player.playOrPause(); // OK: first press just shows the info
+      }
     } else if (k == LogicalKeyboardKey.space || k == LogicalKeyboardKey.mediaPlayPause) {
       _player.playOrPause();
     } else if (k == LogicalKeyboardKey.keyF || k == LogicalKeyboardKey.colorF2Yellow) {
@@ -266,7 +281,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   @override
   void dispose() {
     app.removeListener(_onApp);
-    _errSub?.cancel();
+    _live.failure.removeListener(_onFailure);
     _playingSub?.cancel();
     _hideTimer?.cancel();
     _clock?.cancel();
@@ -314,13 +329,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
                     ),
                   _fade(show, Align(alignment: Alignment.topCenter, child: _topBar())),
                   _fade(show, Align(alignment: Alignment.bottomCenter, child: _guidePanel())),
-                  if (_err != null && !_blocked)
-                    Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Text(redactUrl(_err!), textAlign: TextAlign.center, style: const TextStyle(color: Colors.redAccent, fontSize: 16)),
-                      ),
+                  if (_waiting)
+                    Align(
+                      alignment: const Alignment(0, 0.25),
+                      child: Text(app.busyText ?? 'Resetting the connection…', style: const TextStyle(color: Colors.white70, fontSize: 16)),
                     ),
+                  if (_err != null && !_blocked) _failed(),
                 ],
               ),
             ),
@@ -437,6 +451,29 @@ class _PlayerScreenState extends State<PlayerScreen> {
       ),
     );
   }
+
+  /// Why the channel doesn't play, and a way out: fresh connections often
+  /// help (an old session still counted, a refused VPN server). The remote's
+  /// OK does the same as the button.
+  Widget _failed() => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(redactUrl(_err!), textAlign: TextAlign.center, style: const TextStyle(color: Colors.redAccent, fontSize: 16)),
+              const SizedBox(height: 16),
+              ExcludeFocus(
+                child: FilledButton.icon(
+                  onPressed: app.busy ? null : app.resetConnections,
+                  icon: const Icon(Icons.restart_alt),
+                  label: Text(Device.isTv ? 'Press OK to reset the connection' : 'Reset connection and try again'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
 
   Widget _blockedOverlay() {
     return Center(

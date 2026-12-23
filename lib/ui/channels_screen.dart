@@ -332,7 +332,18 @@ class _ChannelsScreenState extends State<ChannelsScreen> with RebuildWhenVisible
           SizedBox(height: 16),
           PhoneSyncStatus(),
         ]),
-        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
+        actions: [
+          TextButton(
+            onPressed: app.busy
+                ? null
+                : () {
+                    Navigator.pop(ctx);
+                    app.resetConnections();
+                  },
+            child: const Text('Reset connection'),
+          ),
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK')),
+        ],
       ),
     );
   }

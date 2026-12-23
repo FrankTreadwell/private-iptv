@@ -49,7 +49,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         children: [
           Text('Playlist', style: theme.textTheme.titleLarge),
           const SizedBox(height: 4),
-          const Text('Switch playlist or provider login without disconnecting the VPN.'),
+          const Text('Switch playlist or provider login. A new login resets the VPN connection and all streams, '
+              'here and on your phone and TV, so nothing keeps using the old one.'),
           const SizedBox(height: 12),
           PlaylistSourceFields(key: _source, initial: app.settings.sourceValue, onSubmit: _switchPlaylist),
           const SizedBox(height: 8),
@@ -59,6 +60,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 onPressed: app.busy || !app.vpnUp ? null : _switchPlaylist,
                 icon: const Icon(Icons.playlist_play),
                 label: const Text('Load playlist'),
+              ),
+              const SizedBox(width: 12),
+              OutlinedButton.icon(
+                onPressed: app.busy ? null : app.resetConnections,
+                icon: const Icon(Icons.restart_alt),
+                label: const Text('Reset connection'),
               ),
               const SizedBox(width: 12),
               if (app.busy) const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2)),

@@ -348,12 +348,23 @@ class PhoneSyncClient extends ChangeNotifier {
           lastSync = DateTime.now();
           final payload = r['payload'] as Map<String, dynamic>;
           final hash = jsonEncode(payload).hashCode.toString();
-          final changed = hash != _payloadHash;
+          pcUnreachable = false;
+          // Also compare the login itself: the note of what was applied must
+          // never keep a device on an old one.
+          final stale = (Settings()..applySyncPayload(payload)).playlistFingerprint != app.settings.playlistFingerprint;
+          if (hash != _payloadHash || stale) {
+            try {
+              await app.applyRemoteSettings(payload);
+            } catch (_) {
+              _version = -1; // not applied: ask for it again
+              await Future<void>.delayed(const Duration(seconds: 5));
+              continue;
+            }
+          }
+          // Only now: if the app is killed earlier, it applies them next time.
           _payloadHash = hash;
           _saveState();
-          pcUnreachable = false;
           _set('Synced with ${pcName ?? 'your PC'}.');
-          if (changed) await app.applyRemoteSettings(payload);
           final ev = (r['epgVersion'] as num?)?.toInt() ?? 0;
           if (ev != 0 && ev != _epgVer) unawaited(_fetchEpg(ev));
         default:

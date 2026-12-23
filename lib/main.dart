@@ -29,6 +29,7 @@ Future<void> main(List<String> args) async {
       ..maximumSizeBytes = 24 << 20
       ..maximumSize = 400;
   }
+  LivePlayer.init();
   await AppController.instance.init();
   if (Platform.isWindows) {
     // Closing the window sends the app to the tray (windows/runner/flutter_window.cpp);

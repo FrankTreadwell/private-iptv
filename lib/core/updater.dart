@@ -348,24 +348,40 @@ class Updater extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// A detached PowerShell script waits for this process to exit, unpacks the
+  /// A separate PowerShell script waits for this process to exit, unpacks the
   /// zip over the app folder and starts the app again (in the tray if it was
   /// there). Settings live in %APPDATA%, outside the app folder.
   Future<void> _installWindows(File zip) async {
     final exe = Platform.resolvedExecutable;
     final appDir = File(exe).parent.path;
+    final helper = await startWindowsInstaller(zip: zip, appDir: appDir, exe: exe, waitFor: pid, tray: windowHidden);
+    try {
+      await _window.invokeMethod<void>('quit');
+    } catch (_) {
+      // Still running, so nothing may be replaced later behind our back.
+      helper.kill();
+      rethrow;
+    }
+  }
+
+  /// Starts the helper script; it outlives this process. Don't use
+  /// ProcessStartMode.detached: without a console powershell.exe exits before
+  /// running the script, and the app would quit and never come back.
+  @visibleForTesting
+  static Future<Process> startWindowsInstaller({
+    required File zip,
+    required String appDir,
+    required String exe,
+    required int waitFor,
+    bool tray = false,
+  }) async {
     final script = File('${zip.parent.path}\\install.ps1');
     await script.writeAsString(windowsInstallScript);
-    await Process.start(
-      'powershell.exe',
-      [
-        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script.path,
-        '-ProcId', '$pid', '-Zip', zip.path, '-Dest', appDir, '-Exe', exe,
-        if (windowHidden) '-Tray',
-      ],
-      mode: ProcessStartMode.detached,
-    );
-    await _window.invokeMethod<void>('quit');
+    return Process.start('powershell.exe', [
+      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script.path,
+      '-ProcId', '$waitFor', '-Zip', zip.path, '-Dest', appDir, '-Exe', exe,
+      if (tray) '-Tray',
+    ]);
   }
 }
 

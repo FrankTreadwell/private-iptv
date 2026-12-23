@@ -33,9 +33,11 @@ class GuidePreview extends StatefulWidget {
 class _GuidePreviewState extends State<GuidePreview> {
   static const _settle = Duration(milliseconds: 700);
   static const _vpnDown = 'VPN down — playback blocked';
+  static const _resetting = 'Resetting the connection…';
 
   final app = AppController.instance;
   Timer? _debounce;
+  late int _loginRev = app.loginRev;
   String? _status; // shown instead of the picture (VPN down, unplayable link…)
 
   LivePlayer get _live => widget.live;
@@ -50,7 +52,11 @@ class _GuidePreviewState extends State<GuidePreview> {
   @override
   void didUpdateWidget(GuidePreview old) {
     super.didUpdateWidget(old);
-    if (old.channel?.url != widget.channel?.url) _schedule();
+    if (!widget.showVideo) return; // the full-screen player has the player now
+    if (old.channel?.url != widget.channel?.url || !old.showVideo) {
+      _status = null;
+      _schedule();
+    }
   }
 
   void _schedule() {
@@ -62,40 +68,43 @@ class _GuidePreviewState extends State<GuidePreview> {
   }
 
   Future<void> _open() async {
-    if (!mounted) return;
+    if (!mounted || !widget.showVideo) return;
     final ch = widget.channel;
     if (ch == null) return;
-    final gw = app.gateway;
     String? why;
-    String? url;
-    if (!app.vpnUp || gw == null) {
+    if (app.resetting) {
+      why = _resetting;
+    } else if (!app.vpnUp || app.gateway == null) {
       why = _vpnDown;
     } else if (!Gateway.isRoutable(ch.url)) {
       why = "This channel's link can't be played";
-    } else {
-      try {
-        url = gw.stream(ch.url);
-      } catch (e) {
-        why = "Can't preview this channel";
-      }
     }
     setState(() => _status = why);
-    if (url == null) {
+    if (why != null) {
       await _live.stop();
       return;
     }
     await _live.ready;
-    if (!mounted || widget.channel != ch) return;
-    await _live.open(ch, url);
+    if (!mounted || widget.channel != ch || !widget.showVideo) return;
+    try {
+      await _live.open(ch);
+    } catch (_) {
+      if (mounted) setState(() => _status = "Can't preview this channel");
+    }
   }
 
   void _onApp() {
-    if (!mounted) return;
-    if (!app.vpnUp) {
+    // Covered: the full-screen player looks after the stream.
+    if (!mounted || !widget.showVideo) return;
+    if (app.resetting) {
+      _debounce?.cancel();
+      if (_status != _resetting) setState(() => _status = _resetting); // the reset stopped the stream
+    } else if (!app.vpnUp) {
       _debounce?.cancel();
       _live.stop(); // kill switch, UI side
-      if (_status == null) setState(() => _status = _vpnDown);
-    } else if (_status == _vpnDown) {
+      if (_status == null || _status == _resetting) setState(() => _status = _vpnDown);
+    } else if (_status == _vpnDown || _status == _resetting || _loginRev != app.loginRev) {
+      _loginRev = app.loginRev;
       _schedule();
     }
   }
@@ -123,21 +132,25 @@ class _GuidePreviewState extends State<GuidePreview> {
               fit: StackFit.expand,
               children: [
                 if (widget.showVideo) Video(controller: _live.video, controls: NoVideoControls),
-                StreamBuilder<bool>(
-                  stream: player.stream.playing,
-                  initialData: player.state.playing,
-                  builder: (_, snap) {
-                    if (_status != null) {
-                      return Center(
-                        child: Padding(
-                          padding: const EdgeInsets.all(12),
-                          child: Text(_status!, textAlign: TextAlign.center, style: TextStyle(color: scheme.outline)),
-                        ),
-                      );
-                    }
-                    if (snap.data == true || widget.channel == null || !widget.showVideo) return const SizedBox.shrink();
-                    return const Center(child: SizedBox(width: 28, height: 28, child: CircularProgressIndicator(strokeWidth: 2.5)));
-                  },
+                ListenableBuilder(
+                  listenable: _live.failure,
+                  builder: (context, child) => StreamBuilder<bool>(
+                    stream: player.stream.playing,
+                    initialData: player.state.playing,
+                    builder: (_, snap) {
+                      final status = _status ?? _live.failure.value;
+                      if (status != null) {
+                        return Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Text(status, maxLines: 6, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center, style: TextStyle(color: scheme.outline)),
+                          ),
+                        );
+                      }
+                      if (snap.data == true || widget.channel == null || !widget.showVideo) return const SizedBox.shrink();
+                      return const Center(child: SizedBox(width: 28, height: 28, child: CircularProgressIndicator(strokeWidth: 2.5)));
+                    },
+                  ),
                 ),
               ],
             ),

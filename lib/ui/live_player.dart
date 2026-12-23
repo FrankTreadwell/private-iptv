@@ -1,11 +1,14 @@
+import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/widgets.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import '../core/app_controller.dart';
 import '../core/gateway.dart';
 import '../core/m3u.dart';
+import '../core/stream_probe.dart';
 
 /// The only protocols mpv may open (enforcement layer 4, see [PlayerScreen]).
 const kMpvProtocolWhitelist = ['http', 'https', 'tcp', 'tls', 'crypto', 'httpproxy', 'data'];
@@ -21,6 +24,7 @@ const kMpvProtocolWhitelist = ['http', 'https', 'tcp', 'tls', 'crypto', 'httppro
 class LivePlayer {
   LivePlayer() {
     _all.add(this);
+    _errSub = player.stream.error.listen((_) => _checkFailed());
   }
 
   static final bool _android = Platform.isAndroid;
@@ -28,12 +32,38 @@ class LivePlayer {
   /// Every player not yet disposed (the guide preview, full-screen players).
   static final _all = <LivePlayer>{};
 
-  /// Set while the window is in the tray, for players that were playing.
+  /// Something to play once somebody is watching again.
   bool _resumeOnShow = false;
+
+  /// Windows: the window is in the tray.
+  static bool _inTray = false;
+
+  /// Nobody is watching: a stream opened now (after a connection reset, say)
+  /// waits until the app is back.
+  static bool get _hidden =>
+      _inTray ||
+      _android && const {AppLifecycleState.hidden, AppLifecycleState.paused}.contains(WidgetsBinding.instance.lifecycleState);
+
+  /// Called once at startup.
+  static void init() {
+    AppController.instance.stopStreams = _stopAllForReset;
+    if (_android) AppLifecycleListener(onResume: _resumeDeferred);
+  }
+
+  /// The connections are about to be replaced: close every stream. The
+  /// screens showing them open them again when the reset is over.
+  static Future<void> _stopAllForReset() async {
+    for (final p in _all.toList()) {
+      p._opens++;
+      p.failure.value = null;
+      await p.player.stop();
+    }
+  }
 
   /// Windows: the window went to the tray. The app keeps running for sync,
   /// but nobody is watching, so stop streaming.
   static Future<void> stopAllForTray() async {
+    _inTray = true;
     for (final p in _all.toList()) {
       if (p.current == null || !(p.player.state.playing || p.player.state.buffering)) continue;
       p._resumeOnShow = true;
@@ -42,16 +72,21 @@ class LivePlayer {
   }
 
   /// The window is back: reopen what was playing, live (not a stale pause).
-  static Future<void> resumeAfterTray() async {
+  static Future<void> resumeAfterTray() {
+    _inTray = false;
+    return _resumeDeferred();
+  }
+
+  static Future<void> _resumeDeferred() async {
     final app = AppController.instance;
     for (final p in _all.toList()) {
       final ch = p.current;
       if (!p._resumeOnShow || ch == null) continue;
       p._resumeOnShow = false;
       final gw = app.gateway;
-      if (!app.vpnUp || gw == null) continue; // the player screens show "blocked"
+      if (!app.vpnUp || app.resetting || gw == null) continue; // the player screens show "blocked"
       try {
-        await p.open(ch, gw.stream(ch.url));
+        await p.open(ch);
       } catch (_) {}
     }
   }
@@ -88,7 +123,15 @@ class LivePlayer {
   late final Future<void> ready = _configure();
 
   /// True if [ch] is the open channel and it is playing or still loading.
-  bool isOn(Channel ch) => current?.url == ch.url && (player.state.playing || player.state.buffering);
+  bool isOn(Channel ch) {
+    final cur = current, app = AppController.instance;
+    if (cur == null || failure.value != null || _loginRev != app.loginRev) return false;
+    if (app.currentChannel(cur).url != app.currentChannel(ch).url) return false;
+    return _resumeOnShow || player.state.playing || player.state.buffering;
+  }
+
+  int _loginRev = -1; // AppController.loginRev when the stream was opened
+  String _gatewayUrl = '';
 
   Future<void> _configure() async {
     final np = player.platform;
@@ -127,26 +170,80 @@ class LivePlayer {
     }
   }
 
-  /// Opens [ch] from an already-built gateway URL.
-  Future<void> open(Channel ch, String gatewayUrl) async {
+  /// Why the open channel can't be played; null while it plays or loads.
+  final failure = ValueNotifier<String?>(null);
+
+  late final StreamSubscription<String> _errSub;
+  int _opens = 0; // bumped by every open/stop, so late answers are dropped
+  bool _checking = false;
+  bool _disposed = false;
+
+  /// mpv logged an error. Many are harmless, and media_kit's `playing` can't
+  /// tell them apart: it turns true as soon as mpv *starts* opening a URL, and
+  /// stays true when that fails. mpv going idle means it gave the stream up.
+  Future<void> _checkFailed() async {
+    final np = player.platform;
+    if (np is! NativePlayer || _checking || current == null || failure.value != null) return;
+    if (_resumeOnShow || AppController.instance.resetting) return; // stopped on purpose
+    _checking = true;
+    final opens = _opens;
+    bool stale() => _disposed || opens != _opens;
+    try {
+      await Future<void>.delayed(const Duration(milliseconds: 300)); // the error comes just before idle
+      if (stale() || await np.getProperty('idle-active') != 'yes' || stale()) return;
+      final why = await explainStreamFailure(_gatewayUrl);
+      if (!stale()) failure.value = why;
+    } catch (_) {
+      if (!stale()) failure.value = "The stream couldn't be opened.";
+    } finally {
+      _checking = false;
+      // Another channel was opened meanwhile; its error may have been skipped.
+      if (!_disposed && opens != _opens) unawaited(_checkFailed());
+    }
+  }
+
+  /// Opens [ch] through the gateway, with the URL it has in the loaded
+  /// playlist ([ch] itself may be from before a login change). Throws if the
+  /// link can't go through the gateway.
+  Future<void> open(Channel ch) async {
+    final app = AppController.instance;
+    final gw = app.gateway;
+    if (gw == null) throw StateError('VPN is not connected');
+    final now = app.currentChannel(ch);
+    final url = gw.stream(now.url);
     await ready;
+    if (_disposed) return;
+    _gatewayUrl = url;
+    _loginRev = app.loginRev;
+    _resumeOnShow = _hidden;
+    if (_resumeOnShow) {
+      current = ch;
+      return;
+    }
     final np = player.platform;
     if (np is NativePlayer) {
-      await np.setProperty('user-agent', ch.userAgent ?? kPlayerUserAgent);
-      await np.setProperty('referrer', ch.referrer ?? '');
+      await np.setProperty('user-agent', now.userAgent ?? kPlayerUserAgent);
+      await np.setProperty('referrer', now.referrer ?? '');
     }
     current = ch;
-    await player.open(Media(gatewayUrl));
+    _opens++;
+    failure.value = null;
+    await player.open(Media(url));
   }
 
   Future<void> stop() async {
     current = null;
+    _opens++;
+    failure.value = null;
     _resumeOnShow = false;
     await player.stop();
   }
 
   Future<void> dispose() {
     _all.remove(this);
+    _disposed = true;
+    _errSub.cancel();
+    failure.dispose();
     return player.dispose();
   }
 }
