@@ -135,5 +135,5 @@ gh secret set ANDROID_KEYSTORE_B64 --body ([Convert]::ToBase64String([IO.File]::
 
 - **IPv4 only inside the tunnel.** IPv6-only stream hosts won't play, and they won't leak either.
 - **Sync needs the PC app running** on the same network. If the PC can't be reached, a device keeps using its last settings and downloads the guide itself.
-- **Movies and TV Shows need a provider login** (or a `get.php` link) and an admin profile. Favorites, resume and Next Episode aren't there yet, and catch-up isn't loaded. "Check for movies and shows" (PC: Settings; phone: ⋮ → Movies and shows; TV: the sync button) only counts what the provider offers.
+- **Movies and TV Shows need a provider login** (or a `get.php` link) and an admin profile. They show English, Italian and Japanese anime by genre ("Show all languages" in the category list brings back the rest). Movie genres come from themoviedb.org: paste a free API key in the PC's Settings and it looks them up once, through the VPN, and shares them with the phone and TV. Without a key, movies are sorted by the provider's categories. Favorites, resume and Next Episode aren't there yet, and catch-up isn't loaded. "Check for movies and shows" (PC: Settings; phone: ⋮ → Movies and shows; TV: the sync button) only counts what the provider offers.
 - **Multicast UDP/RTP channels can't be played,** by design.

@@ -189,6 +189,42 @@ func TestGuideSharing(t *testing.T) {
 	}
 }
 
+func TestGenreSharing(t *testing.T) {
+	s, _ := NewServer(ServerState{})
+	if err := s.Start(0); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop()
+	ctx := context.Background()
+	pr := PullRequest{Addr: "127.0.0.1:" + strconv.Itoa(s.port), Priv: newKey(t)}
+	r, _ := Pull(ctx, pr)
+	s.Decide(s.Status()["devices"].([]Device)[0].Pub, true)
+	pr.PinnedPub = r.ServerPub
+	if g, _, err := PullGenres(ctx, pr); g != nil || err != nil {
+		t.Fatalf("expected none: %q %v", g, err)
+	}
+	s.PublishEPG([]byte(`{"channels":[]}`))
+	genres := `{"v":1,"movies":{"949":[20000,"en",[80,18]]}}`
+	s.PublishGenres([]byte(genres))
+	r, err := Pull(ctx, pr)
+	if err != nil || r.GenresVer == 0 || r.EpgVer != 1 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	g, ver, err := PullGenres(ctx, pr)
+	if err != nil || string(g) != genres || ver != r.GenresVer {
+		t.Fatalf("%q %d %v", g, ver, err)
+	}
+	s.PublishGenres([]byte(genres))
+	if r2, _ := Pull(ctx, pr); r2.GenresVer <= r.GenresVer {
+		t.Fatal("the version must go up")
+	}
+	stranger := pr
+	stranger.Priv = newKey(t)
+	if g, _, err := PullGenres(ctx, stranger); err == nil || g != nil {
+		t.Fatal("stranger got the genres")
+	}
+}
+
 func TestPublishEPGIgnoresErrors(t *testing.T) {
 	srvMu.Lock()
 	old := srv
@@ -197,11 +233,11 @@ func TestPublishEPGIgnoresErrors(t *testing.T) {
 	srvMu.Unlock()
 	defer func() { srvMu.Lock(); srv = old; srvMu.Unlock() }()
 	PublishEPGIfRunning(`{"error":"VPN is not connected"}`)
-	if s.epgVer != 0 {
+	if s.epg.ver != 0 {
 		t.Fatal("published an error as a guide")
 	}
 	PublishEPGIfRunning(`{"channels":[],"map":{}}`)
-	if s.epgVer != 1 {
+	if s.epg.ver != 1 {
 		t.Fatal("did not publish a guide")
 	}
 }

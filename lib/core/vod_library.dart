@@ -7,7 +7,9 @@ import 'package:flutter/foundation.dart';
 
 import 'app_controller.dart';
 import 'epg.dart' show redactUrl;
+import 'tmdb.dart';
 import 'vod.dart';
+import 'vod_genres.dart';
 import 'vpn_core.dart';
 import 'xtream.dart';
 
@@ -17,10 +19,14 @@ import 'xtream.dart';
 class VodLibrary extends ChangeNotifier {
   VodLibrary._() {
     _app.addListener(_onApp);
+    _tmdb.addListener(_onTmdb);
+    unawaited(_tmdb.load());
   }
   static final VodLibrary instance = VodLibrary._();
 
   final _app = AppController.instance;
+  final _tmdb = TmdbGenres.instance;
+  int _tmdbRev = 0;
   static const _maxAge = Duration(hours: 12);
   static const _maxDetails = 40;
 
@@ -72,7 +78,20 @@ class VodLibrary extends ChangeNotifier {
   /// another one, so screens left open must not play it there.
   String get provider => Xtream.of(_app.settings)?.base ?? '';
 
+  VodCatalog _withTmdb(VodCatalog base) => VodGenres.withTmdb(base, _tmdb.known, allLanguages: allLanguages);
+
+  /// More movie genres are known: sort the movies again.
+  void _onTmdb() {
+    if (_tmdb.revision == _tmdbRev) return;
+    _tmdbRev = _tmdb.revision;
+    final s = _state[VodKind.movie]!;
+    if (s.base == null) return;
+    s.catalog = _withTmdb(s.base!);
+    notifyListeners();
+  }
+
   void _onApp() {
+    _tmdb.resume();
     final login = _app.settings.playlistFingerprint;
     if (login == _login) return;
     _login = login;
@@ -114,12 +133,19 @@ class VodLibrary extends ChangeNotifier {
     s.loading = false;
     if (got != null) {
       s
-        ..catalog = got
+        ..base = got
+        ..catalog = _withTmdb(got)
         ..loadedAt = DateTime.now();
     } else {
       s.error = error;
     }
     notifyListeners();
+    if (got != null && k == VodKind.movie) {
+      // Newest first: that is what people look at.
+      await _tmdb.load(); // or known ones would be asked again
+      final sorted = [for (final it in got.items) if (it.genres != 0 && it.tmdb > 0) it]..sort((a, b) => b.added.compareTo(a.added));
+      _tmdb.want(sorted.map((it) => it.tmdb));
+    }
   }
 
   /// Plot, cast, and for shows the episodes.
@@ -173,6 +199,7 @@ class VodLibrary extends ChangeNotifier {
 }
 
 class _Section {
+  VodCatalog? base; // before TMDB's genres
   VodCatalog? catalog;
   DateTime? loadedAt;
   bool loading = false;
@@ -180,7 +207,7 @@ class _Section {
   int gen = 0; // so an answer for an earlier login is dropped
 
   void reset() {
-    catalog = null;
+    base = catalog = null;
     loadedAt = null;
     loading = false;
     error = null;

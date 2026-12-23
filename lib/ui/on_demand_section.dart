@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../core/app_controller.dart';
 import '../core/epg.dart' show redactUrl;
 import '../core/on_demand.dart';
+import 'movie_genres_section.dart';
 
 /// "Does my provider also have movies and shows?" Used in the PC's Settings
 /// and in a dialog on phones and TVs.
@@ -103,7 +104,11 @@ Future<void> showOnDemandDialog(BuildContext context) => showDialog<void>(
       builder: (ctx) => AlertDialog(
         title: const Text('Movies and TV shows'),
         scrollable: true,
-        content: const OnDemandSection(autofocus: true),
+        content: const Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [OnDemandSection(autofocus: true), SizedBox(height: 16), TmdbNotice()],
+        ),
         actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
       ),
     );

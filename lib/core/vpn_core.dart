@@ -7,7 +7,7 @@ import 'package:ffi/ffi.dart';
 
 import 'epg.dart';
 import 'vod.dart';
-import 'vod_languages.dart';
+import 'vod_genres.dart';
 
 /// Bindings to the Go VPN core (piacore.dll / libpiacore.so).
 ///
@@ -38,6 +38,8 @@ class _Native {
         syncDiscover = l.lookupFunction<_StrOneArgC, _StrOneArgC>('SyncDiscover'),
         syncPull = l.lookupFunction<_StrOneArgC, _StrOneArgC>('SyncPull'),
         syncPullEpg = l.lookupFunction<_StrOneArgC, _StrOneArgC>('SyncPullEpg'),
+        syncPublishGenres = l.lookupFunction<_StrOneArgC, _StrOneArgC>('SyncPublishGenres'),
+        syncPullGenres = l.lookupFunction<_StrOneArgC, _StrOneArgC>('SyncPullGenres'),
         _free = l.lookupFunction<_FreeC, _FreeD>('PiaFree');
 
   final _StrNoArgC regions;
@@ -47,7 +49,7 @@ class _Native {
   final _StrOneArgC loadEpg;
   final _StrOneArgC guideChannels;
   final _StrOneArgC vodCatalog;
-  final _StrOneArgC syncServerStart, syncServerPublish, syncServerDecide, syncDiscover, syncPull, syncPullEpg;
+  final _StrOneArgC syncServerStart, syncServerPublish, syncServerDecide, syncDiscover, syncPull, syncPullEpg, syncPublishGenres, syncPullGenres;
   final _StrNoArgC syncServerStatus;
   final _FreeD _free;
 
@@ -188,13 +190,12 @@ class VpnCore {
       });
 
   /// Downloads the movie or series list through the tunnel and decodes it, all
-  /// on a background isolate. [allLanguages]: see [VodLanguages].
+  /// on a background isolate. [allLanguages]: see [VodGenres.sort].
   static Future<VodCatalog> vodCatalog(VodKind kind, String requestJson, {required bool allLanguages}) => Isolate.run(() {
         final n = _Native.instance;
         final p = requestJson.toNativeUtf8();
         try {
-          final all = VodCatalog.decode(kind, n.take(n.vodCatalog(p)));
-          return allLanguages ? all : VodLanguages.filter(all);
+          return VodGenres.sort(VodCatalog.decode(kind, n.take(n.vodCatalog(p))), allLanguages: allLanguages);
         } finally {
           malloc.free(p);
         }
@@ -232,6 +233,27 @@ class SyncCore {
 
   static Future<Map<String, dynamic>> pull(Map<String, Object?> req) =>
       Isolate.run(() => _call1(_Native.instance.syncPull, jsonEncode(req)));
+
+  /// PC: offers the movie genres to devices.
+  static Map<String, dynamic> publishGenres(String json) => _call1(_Native.instance.syncPublishGenres, json);
+
+  /// The PC's movie genres (see TmdbGenres). Null when it has none; throws on
+  /// failure.
+  static Future<String?> pullGenres(Map<String, Object?> req) {
+    final arg = jsonEncode(req);
+    return Isolate.run(() {
+      final n = _Native.instance;
+      final p = arg.toNativeUtf8();
+      try {
+        final raw = n.take(n.syncPullGenres(p));
+        if (raw == '{"none":true}') return null;
+        if (raw.startsWith('{"error"')) throw Exception('genres from PC failed');
+        return raw;
+      } finally {
+        malloc.free(p);
+      }
+    });
+  }
 
   /// Fetches and parses the PC's finished guide on a background isolate.
   /// Null when the PC has no guide yet; throws on failure.

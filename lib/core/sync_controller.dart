@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'app_controller.dart';
 import 'device.dart';
 import 'settings_store.dart';
+import 'tmdb.dart';
 import 'vpn_core.dart';
 
 /// A phone that asked the PC for settings.
@@ -100,6 +101,8 @@ class PcSyncServer extends ChangeNotifier {
     }
     publish(app.settings);
     SettingsStore.onSaved = publish;
+    TmdbGenres.instance.publishTo(SyncCore.publishGenres);
+    unawaited(TmdbGenres.instance.load());
     _apply(r);
     _timer = Timer.periodic(const Duration(seconds: 2), (_) => refresh());
   }
@@ -367,6 +370,8 @@ class PhoneSyncClient extends ChangeNotifier {
           _set('Synced with ${pcName ?? 'your PC'}.');
           final ev = (r['epgVersion'] as num?)?.toInt() ?? 0;
           if (ev != 0 && ev != _epgVer) unawaited(_fetchEpg(ev));
+          final gv = (r['genresVersion'] as num?)?.toInt() ?? 0;
+          if (gv != 0 && gv != _genresVer) unawaited(_fetchGenres(gv));
         default:
           await Future<void>.delayed(const Duration(seconds: 5));
       }
@@ -411,6 +416,26 @@ class PhoneSyncClient extends ChangeNotifier {
       // Retried on the next sync answer (at most ~25 s later).
     } finally {
       _epgFetching = false;
+    }
+  }
+
+  int _genresVer = 0;
+  bool _genresFetching = false;
+
+  /// Movie genres the PC looked up (see TmdbGenres).
+  Future<void> _fetchGenres(int version) async {
+    if (_genresFetching) return;
+    _genresFetching = true;
+    try {
+      final g = await SyncCore.pullGenres({'addr': _addr, 'priv': _priv, 'pinnedPub': _serverPub});
+      if (g != null) {
+        await TmdbGenres.instance.receive(g);
+        _genresVer = version;
+      }
+    } catch (_) {
+      // Retried on the next sync answer, like the guide.
+    } finally {
+      _genresFetching = false;
     }
   }
 

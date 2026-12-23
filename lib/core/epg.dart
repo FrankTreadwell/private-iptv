@@ -255,4 +255,4 @@ List<String> splitUrls(String s) =>
 /// Hides credentials in text shown on screen: `user:pass@` and `password=` query values.
 String redactUrl(String s) => s
     .replaceAllMapped(RegExp(r'(https?://[^/\s:@]+):[^@/\s]*@'), (m) => '${m[1]}:***@')
-    .replaceAllMapped(RegExp(r'([?&]password=)[^&\s"]*', caseSensitive: false), (m) => '${m[1]}***');
+    .replaceAllMapped(RegExp(r'([?&](?:password|api_key)=)[^&\s"]*', caseSensitive: false), (m) => '${m[1]}***');

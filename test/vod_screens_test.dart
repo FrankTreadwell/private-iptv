@@ -9,8 +9,9 @@ import 'package:private_iptv/core/device.dart';
 import 'package:private_iptv/core/gateway.dart';
 import 'package:private_iptv/core/m3u.dart';
 import 'package:private_iptv/core/settings_store.dart';
+import 'package:private_iptv/core/tmdb.dart';
 import 'package:private_iptv/core/vod.dart';
-import 'package:private_iptv/core/vod_languages.dart';
+import 'package:private_iptv/core/vod_genres.dart';
 import 'package:private_iptv/core/vod_library.dart';
 import 'package:private_iptv/core/vpn_core.dart';
 import 'package:private_iptv/ui/home_screen.dart';
@@ -141,7 +142,7 @@ void main() {
           VodItem(kind: k, id: '1', name: 'EN - Heat', categories: const [0], added: 2),
           VodItem(kind: k, id: '2', name: 'DE - Das Boot', categories: const [1], added: 1),
         ]);
-        return lib.allLanguages ? all : VodLanguages.filter(all);
+        return VodGenres.sort(all, allLanguages: lib.allLanguages);
       };
       Future<void> pick(String label) async {
         if (!tv) {
@@ -184,6 +185,51 @@ void main() {
       expect(t.takeException(), isNull);
     });
   }
+
+  testWidgets('genres first, then the Italian categories; TMDB updates them in place', (t) async {
+    size(t, 1280, 1000);
+    addTearDown(TmdbGenres.instance.clear);
+    lib.downloadCatalog = (k, _) async => VodGenres.sort(VodCatalog(k, [
+          'EN - HORROR',
+          'IT - WESTERN',
+          'NETFLIX MOVIES'
+        ], [
+          VodItem(kind: k, id: '1', name: 'EN - Alien', categories: const [0], added: 3, tmdb: 11),
+          VodItem(kind: k, id: '2', name: 'IT - Django', categories: const [1], added: 2, tmdb: 12),
+          VodItem(kind: k, id: '3', name: 'NF - Mank', categories: const [2], added: 1, tmdb: 13),
+          VodItem(kind: k, id: '4', name: 'EN - Roma', categories: const [0], added: 1, tmdb: 14),
+        ]));
+    await home(t);
+    await t.tap(find.text('Movies'));
+    await t.pumpAndSettle();
+    double y(String s) => t.getTopLeft(find.text(s)).dy;
+    expect(find.text('NETFLIX MOVIES'), findsNothing);
+    expect(y('Horror') < y('Other') && y('Other') < y('Italian') && y('Italian') < y('IT - WESTERN'), isTrue);
+    await t.tap(find.text('Horror'));
+    await t.pumpAndSettle();
+    expect(find.text('EN - Alien'), findsOneWidget);
+    expect(find.text('NF - Mank'), findsNothing);
+    expect(find.text('EN - Roma'), findsOneWidget); // nobody knows it's Spanish yet
+
+    await t.runAsync(() => TmdbGenres.instance.receive(TmdbGenres.encode({
+          11: TmdbMovie(const [27, 878], 'en', DateTime.now().millisecondsSinceEpoch ~/ 86400000),
+          13: TmdbMovie(const [18], 'en', DateTime.now().millisecondsSinceEpoch ~/ 86400000),
+          14: TmdbMovie(const [18], 'es', DateTime.now().millisecondsSinceEpoch ~/ 86400000),
+        })));
+    await t.pumpAndSettle();
+    expect(find.text('EN - Alien'), findsOneWidget); // still in Horror
+    expect(find.text('EN - Roma'), findsNothing);
+    expect(find.text('Sci-Fi & Fantasy'), findsOneWidget);
+    expect(find.text('Other'), findsNothing);
+    await t.tap(find.text('Drama'));
+    await t.pumpAndSettle();
+    expect(find.text('NF - Mank'), findsOneWidget);
+    expect(find.text('EN - Roma'), findsNothing);
+    await t.tap(find.text('IT - WESTERN'));
+    await t.pumpAndSettle();
+    expect(find.text('IT - Django'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
 
   testWidgets('TV: the remote reaches the grid, scrolls it and opens a title', (t) async {
     Device.isTv = true;

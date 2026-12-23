@@ -7,6 +7,8 @@ import '../core/app_controller.dart';
 import '../core/device.dart';
 import '../core/gateway.dart';
 import '../core/vod.dart';
+import '../core/vod_genres.dart';
+import '../core/vod_languages.dart';
 import '../core/vod_library.dart';
 import 'route_rebuild.dart';
 import 'search_box.dart';
@@ -29,7 +31,11 @@ class VodScreen extends StatefulWidget {
   State<VodScreen> createState() => _VodScreenState();
 }
 
-const _recent = -1, _all = -2, _languages = -3;
+const _recent = -1, _all = -2, _languages = -3, _headingItalian = -4, _headingOther = -5;
+
+// Genres are -100, -101, …; 0 and up are the provider's categories.
+int _ofGenre(VodGenre g) => -100 - g.index;
+VodGenre? _genreOf(int c) => c <= -100 ? VodGenre.values[-100 - c] : null;
 
 class _VodScreenState extends State<VodScreen> with RebuildWhenVisible {
   final app = AppController.instance;
@@ -98,10 +104,14 @@ class _VodScreenState extends State<VodScreen> with RebuildWhenVisible {
       return;
     }
     if (_category == _recent && cat.recent.isEmpty) _category = _all;
+    if (_genreOf(_category) case final g? when cat.inGenre(g).isEmpty) _category = _all;
     _items = _query.isNotEmpty
         ? cat.search(_query)
-        : switch (_category) { _recent => cat.recent, _all => cat.items, final c => cat.inCategory(c) };
+        : _titles(cat, _category);
   }
+
+  static List<VodItem> _titles(VodCatalog cat, int c) =>
+      switch (c) { _recent => cat.recent, _all => cat.items, _ => _genreOf(c) != null ? cat.inGenre(_genreOf(c)!) : cat.inCategory(c) };
 
   void _toTop() {
     if (_scroll.hasClients) _scroll.jumpTo(0);
@@ -154,16 +164,34 @@ class _VodScreenState extends State<VodScreen> with RebuildWhenVisible {
 
   void _open(VodItem it) => Navigator.of(context).push(MaterialPageRoute(builder: (_) => VodDetailsScreen(item: it)));
 
-  String _categoryName(VodCatalog c) => switch (_category) { _recent => 'Recently added', _all => 'All ${widget.kind.noun}', final i => c.categories[i] };
+  String _nameOf(VodCatalog cat, int c) =>
+      switch (c) { _recent => 'Recently added', _all => 'All ${widget.kind.noun}', _ => _genreOf(c)?.label ?? cat.categories[c] };
 
   Widget _categories(VodCatalog cat, ValueChanged<int> onSelect) {
     final special = [if (cat.recent.isNotEmpty) _recent, _all, _languages];
-    final used = [for (var i = 0; i < cat.categories.length; i++) if (cat.inCategory(i).isNotEmpty) i];
+    final genres = cat.genres;
+    final italian = [for (final c in cat.listed) if (VodLanguages.isItalian(cat.categories[c])) c];
+    final others = [for (final c in cat.listed) if (!VodLanguages.isItalian(cat.categories[c])) c];
+    final rows = [
+      ...special,
+      for (final g in genres) _ofGenre(g),
+      if (genres.isNotEmpty && italian.isNotEmpty) _headingItalian,
+      ...italian,
+      if (genres.isNotEmpty && others.isNotEmpty) _headingOther,
+      ...others,
+    ];
     return ListView.builder(
-      itemCount: special.length + used.length,
+      itemCount: rows.length,
       itemExtent: 44,
       itemBuilder: (_, i) {
-        final c = i < special.length ? special[i] : used[i - special.length];
+        final c = rows[i];
+        if (c == _headingItalian || c == _headingOther) {
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(16, 18, 16, 4),
+            child: Text(c == _headingItalian ? 'Italian' : 'Other languages',
+                style: Theme.of(context).textTheme.labelLarge?.copyWith(color: Theme.of(context).colorScheme.primary)),
+          );
+        }
         if (c == _languages) {
           return ListTile(
             dense: true,
@@ -177,11 +205,11 @@ class _VodScreenState extends State<VodScreen> with RebuildWhenVisible {
           dense: true,
           selected: _query.isEmpty && c == _category,
           title: Text(
-            switch (c) { _recent => 'Recently added', _all => 'All ${widget.kind.noun}', _ => cat.categories[c] },
+            _nameOf(cat, c),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
-          trailing: c == _recent ? null : Text('${c == _all ? cat.items.length : cat.inCategory(c).length}'),
+          trailing: c == _recent ? null : Text('${_titles(cat, c).length}'),
           onTap: () => onSelect(c),
         );
       },
@@ -274,7 +302,7 @@ class _VodScreenState extends State<VodScreen> with RebuildWhenVisible {
   }
 
   Widget _results(VodCatalog cat) {
-    final heading = _query.isEmpty ? _categoryName(cat) : '${_items.length} found';
+    final heading = _query.isEmpty ? _nameOf(cat, _category) : '${_items.length} found';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [

@@ -118,19 +118,31 @@ func PublishEPGIfRunning(guideJSON string) {
 
 // EPGPullJSON returns the PC's guide JSON (same format as the local loader),
 // {"none":true} when the PC has none yet, or {"error":...}. Blocking.
-func EPGPullJSON(req string) string {
+func EPGPullJSON(req string) string { return pullSharedJSON(req, PullEPG) }
+
+// GenresPullJSON is the same for the movie genres.
+func GenresPullJSON(req string) string { return pullSharedJSON(req, PullGenres) }
+
+func GenresPublishJSON(genres string) string {
+	if !json.Valid([]byte(genres)) {
+		return `{"error":"invalid genres"}`
+	}
+	return withServer(func(s *Server) string { s.PublishGenres([]byte(genres)); return `{"ok":true}` })
+}
+
+func pullSharedJSON(req string, pull func(context.Context, PullRequest) ([]byte, int64, error)) string {
 	var r PullRequest
 	if err := json.Unmarshal([]byte(req), &r); err != nil {
 		return errJSON(err)
 	}
-	guide, _, err := PullEPG(context.Background(), r)
+	got, _, err := pull(context.Background(), r)
 	if err != nil {
 		return errJSON(err)
 	}
-	if guide == nil {
+	if got == nil {
 		return `{"none":true}`
 	}
-	return string(guide)
+	return string(got)
 }
 
 // PullJSON performs one (optionally long-poll) pull. Blocking.

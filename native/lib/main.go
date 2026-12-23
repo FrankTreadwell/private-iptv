@@ -43,6 +43,20 @@ func PiaLoadEpg(req *C.char) *C.char {
 //export SyncPullEpg
 func SyncPullEpg(req *C.char) *C.char { return C.CString(syncsvc.EPGPullJSON(C.GoString(req))) }
 
+// SyncPublishGenres offers the movie genres to paired devices (PC side).
+//
+//export SyncPublishGenres
+func SyncPublishGenres(genres *C.char) *C.char {
+	return C.CString(syncsvc.GenresPublishJSON(C.GoString(genres)))
+}
+
+// SyncPullGenres fetches them from the paired PC. Blocking.
+//
+//export SyncPullGenres
+func SyncPullGenres(req *C.char) *C.char {
+	return C.CString(syncsvc.GenresPullJSON(C.GoString(req)))
+}
+
 // PiaGuideChannels lists the channels offered by one guide URL. Blocking.
 //
 //export PiaGuideChannels

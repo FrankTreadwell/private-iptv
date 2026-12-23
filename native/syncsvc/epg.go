@@ -3,7 +3,8 @@ package syncsvc
 // Guide (EPG) sharing: the PC already downloads and parses the XMLTV guides,
 // so phones/TVs fetch the finished, compact guide from it instead of
 // repeating that heavy work on a weak device. Same pairing and encryption as
-// settings; the body is gzip-compressed, then sealed.
+// settings; the body is gzip-compressed, then sealed. The movie genres the PC
+// looked up (/v1/genres) travel the same way.
 
 import (
 	"bytes"
@@ -20,6 +21,32 @@ import (
 	"time"
 )
 
+// shared is one finished result offered to devices.
+type shared struct {
+	blob []byte // gzip of the JSON
+	ver  int64
+}
+
+func gzipped(b []byte) []byte {
+	var buf bytes.Buffer
+	zw, _ := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	zw.Write(b)
+	zw.Close()
+	return buf.Bytes()
+}
+
+// PublishGenres stores the movie genres and wakes long-polling devices. The
+// version is a time, so it also differs after the PC app restarts.
+func (s *Server) PublishGenres(genresJSON []byte) {
+	blob := gzipped(genresJSON)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.genres = shared{blob, max(s.genres.ver+1, time.Now().UnixMilli())}
+	s.version++
+	close(s.changed)
+	s.changed = make(chan struct{})
+}
+
 type epgReq struct {
 	Pub   string `json:"pub"`
 	Nonce string `json:"nonce"`
@@ -28,22 +55,25 @@ type epgReq struct {
 // PublishEPG stores the latest guide JSON (as produced by the VPN core) and
 // wakes long-polling devices so they fetch it.
 func (s *Server) PublishEPG(guideJSON []byte) {
-	var buf bytes.Buffer
-	zw, _ := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
-	zw.Write(guideJSON)
-	zw.Close()
+	blob := gzipped(guideJSON)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.epg = buf.Bytes()
-	s.epgVer++
+	s.epg = shared{blob, s.epg.ver + 1}
 	s.version++
 	close(s.changed)
 	s.changed = make(chan struct{})
 }
 
-// handleEPG serves the sealed guide to approved devices.
-// Response body: nonce || XChaCha20-Poly1305(gzip(json)); version in a header.
 func (s *Server) handleEPG(w http.ResponseWriter, r *http.Request) {
+	s.serveShared(w, r, "epg", &s.epg)
+}
+func (s *Server) handleGenres(w http.ResponseWriter, r *http.Request) {
+	s.serveShared(w, r, "genres", &s.genres)
+}
+
+// serveShared serves a sealed result to approved devices.
+// Response body: nonce || XChaCha20-Poly1305(gzip(json)); version in a header.
+func (s *Server) serveShared(w http.ResponseWriter, r *http.Request, kind string, from *shared) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method", http.StatusMethodNotAllowed)
 		return
@@ -62,14 +92,14 @@ func (s *Server) handleEPG(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	d := s.devices[req.Pub]
 	approved := d != nil && d.Status == "approved"
-	blob, ver := s.epg, s.epgVer
+	blob, ver := from.blob, from.ver
 	s.mu.Unlock()
 	if !approved {
 		http.Error(w, "not approved", http.StatusForbidden)
 		return
 	}
 	if blob == nil {
-		w.WriteHeader(http.StatusNoContent) // PC has no guide yet
+		w.WriteHeader(http.StatusNoContent) // PC has none yet
 		return
 	}
 	aead, err := sessionAEAD(s.priv, cpub, salt)
@@ -79,7 +109,7 @@ func (s *Server) handleEPG(w http.ResponseWriter, r *http.Request) {
 	}
 	nonce := make([]byte, aead.NonceSize())
 	rand.Read(nonce)
-	out := aead.Seal(nonce, nonce, blob, []byte("epg"+strconv.FormatInt(ver, 10)))
+	out := aead.Seal(nonce, nonce, blob, []byte(kind+strconv.FormatInt(ver, 10)))
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("X-Epg-Version", strconv.FormatInt(ver, 10))
 	w.Header().Set("Content-Length", strconv.Itoa(len(out)))
@@ -94,6 +124,15 @@ var epgClient = &http.Client{
 // PullEPG fetches and decrypts the PC's guide. Returns (nil, 0, nil) when
 // the PC has no guide yet.
 func PullEPG(ctx context.Context, pr PullRequest) ([]byte, int64, error) {
+	return pullShared(ctx, pr, "epg")
+}
+
+// PullGenres is the same for the movie genres.
+func PullGenres(ctx context.Context, pr PullRequest) ([]byte, int64, error) {
+	return pullShared(ctx, pr, "genres")
+}
+
+func pullShared(ctx context.Context, pr PullRequest, kind string) ([]byte, int64, error) {
 	priv, err := b64.DecodeString(pr.Priv)
 	if err != nil || len(priv) != 32 {
 		return nil, 0, errors.New("bad device key")
@@ -116,7 +155,7 @@ func PullEPG(ctx context.Context, pr PullRequest) ([]byte, int64, error) {
 	salt := make([]byte, 32)
 	rand.Read(salt)
 	body, _ := json.Marshal(epgReq{Pub: b64.EncodeToString(pub), Nonce: b64.EncodeToString(salt)})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+pr.Addr+"/v1/epg", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+pr.Addr+"/v1/"+kind, bytes.NewReader(body))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -140,12 +179,12 @@ func PullEPG(ctx context.Context, pr PullRequest) ([]byte, int64, error) {
 	// The PC key is pinned, so a successful Open proves the guide came from it.
 	aead, err := sessionAEAD(priv, spub, salt)
 	if err != nil || len(sealed) < aead.NonceSize() {
-		return nil, 0, errors.New("bad guide from PC")
+		return nil, 0, errors.New("bad " + kind + " from PC")
 	}
 	ns := aead.NonceSize()
-	gz, err := aead.Open(nil, sealed[:ns], sealed[ns:], []byte("epg"+strconv.FormatInt(ver, 10)))
+	gz, err := aead.Open(nil, sealed[:ns], sealed[ns:], []byte(kind+strconv.FormatInt(ver, 10)))
 	if err != nil {
-		return nil, 0, errors.New("could not decrypt guide from PC")
+		return nil, 0, errors.New("could not decrypt " + kind + " from PC")
 	}
 	zr, err := gzip.NewReader(bytes.NewReader(gz))
 	if err != nil {

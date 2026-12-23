@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'vod_genres.dart';
+
 /// On-demand titles from an Xtream provider. Everything here is pure (no I/O).
 /// Nothing holds a URL with the login in it: stream URLs are built when a
 /// title is played (see [VodPlayable]).
@@ -22,7 +24,11 @@ class VodItem {
     this.rating = 0,
     this.added = 0,
     this.ext = '',
-  }) : searchKey = foldTitle(name);
+    this.tmdb = 0,
+    this.genreText = '',
+    this.genres = 0,
+    String? searchKey,
+  }) : searchKey = searchKey ?? foldTitle(name);
 
   final VodKind kind;
   final String id, name, poster, ext;
@@ -32,23 +38,42 @@ class VodItem {
   final int year; // 0 = unknown
   final double rating; // out of 10, 0 = unknown
   final int added; // unix seconds, 0 = unknown
+  final int tmdb; // its number at themoviedb.org, 0 = unknown
+
+  /// What the provider says (shows only), and the [VodGenre] bits made of it.
+  /// 0 = not sorted by genre: it stays in its provider category.
+  final String genreText;
+  final int genres;
 
   /// [name] prepared for searching (see [foldTitle]).
   final String searchKey;
 
-  VodItem inCategories(List<int> categories) =>
-      VodItem(kind: kind, id: id, name: name, categories: categories, poster: poster, year: year, rating: rating, added: added, ext: ext);
+  VodItem inCategories(List<int> categories) => _copy(categories, genres);
+  VodItem withGenres(int genres) => _copy(categories, genres);
+
+  VodItem _copy(List<int> categories, int genres) => VodItem(
+      kind: kind, id: id, name: name, categories: categories, poster: poster, year: year, rating: rating, added: added, ext: ext, //
+      tmdb: tmdb, genreText: genreText, genres: genres, searchKey: searchKey);
 }
 
 class VodCatalog {
-  VodCatalog(this.kind, this.categories, this.items) {
+  VodCatalog(this.kind, this.categories, this.items, {List<int>? listed}) {
     for (final it in items) {
+      for (var g = it.genres, i = 0; g != 0; g >>= 1, i++) {
+        if (g & 1 != 0) (_byGenre[VodGenre.values[i]] ??= []).add(it);
+      }
       for (final c in it.categories) {
         if (c >= 0 && c < categories.length) (_byCategory[c] ??= []).add(it);
       }
     }
     recent = ([for (final it in items) if (it.added > 0) it]..sort((a, b) => b.added.compareTo(a.added))).take(maxRecent).toList();
+    this.listed = [
+      for (final c in listed ?? [for (var i = 0; i < categories.length; i++) i])
+        if (inCategory(c).isNotEmpty) c,
+    ];
   }
+
+  VodCatalog withItems(List<VodItem> items) => VodCatalog(kind, categories, items, listed: listed);
 
   static const maxRecent = 300;
 
@@ -56,6 +81,12 @@ class VodCatalog {
   final List<String> categories;
   final List<VodItem> items;
   final _byCategory = <int, List<VodItem>>{};
+  final _byGenre = <VodGenre, List<VodItem>>{};
+
+  /// The provider categories to offer, besides the genres.
+  late final List<int> listed;
+  List<VodGenre> get genres => [for (final g in VodGenre.values) if (_byGenre[g] != null) g];
+  List<VodItem> inGenre(VodGenre g) => _byGenre[g] ?? const [];
 
   /// Newest additions first.
   late final List<VodItem> recent;
@@ -82,6 +113,8 @@ class VodCatalog {
             rating: (e[5] as num).toDouble(),
             added: e[6] as int,
             ext: e[7] as String,
+            tmdb: e.length > 8 ? e[8] as int : 0,
+            genreText: e.length > 9 ? e[9] as String : '',
           ),
       ],
     );

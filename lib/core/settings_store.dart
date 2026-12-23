@@ -192,7 +192,12 @@ class Settings {
     pendingFavOps = o.pendingFavOps;
     localCities = o.localCities;
     localRadius = o.localRadius;
+    tmdbKey = o.tmdbKey;
   }
+
+  /// PC only: the key for looking up movie genres (tmdb.dart). Devices get
+  /// the finished genres instead.
+  String tmdbKey = '';
 
   /// What the PC sends to the phone: everything the user configures.
   Map<String, Object?> toSyncPayload() => {
@@ -269,6 +274,7 @@ class SettingsStore {
         iptvPass: m['iptv_pass'] as String? ?? '',
       )
         ..syncState = m['sync_state'] as String? ?? ''
+        ..tmdbKey = m['tmdb_key'] as String? ?? ''
         ..backupPayload = m['backup_payload'] as String? ?? ''
         ..activeProfileId = m['active_profile'] as String? ?? ''
         ..localCities = (m['local_cities'] as List?)?.whereType<String>().toList() ?? []
@@ -307,6 +313,7 @@ class SettingsStore {
   static Future<void> _write(Settings s) async {
     await SecureBlob.instance.write(jsonEncode({
       'sync_state': s.syncState,
+      if (s.tmdbKey.isNotEmpty) 'tmdb_key': s.tmdbKey,
       if (s.backupPayload.isNotEmpty) 'backup_payload': s.backupPayload,
       'region': s.region,
       // Playlist settings are always kept (like the M3U URL, which usually

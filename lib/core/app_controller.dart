@@ -690,6 +690,14 @@ class AppController extends ChangeNotifier {
     return countOnDemandInPlaylist(pl);
   }
 
+  /// PC: the key for looking up movie genres; empty turns that off.
+  Future<void> setTmdbKey(String key) async {
+    if (!canManage) return;
+    settings.tmdbKey = key.trim();
+    await SettingsStore.saveQuietly(settings); // devices don't get it
+    notifyListeners(); // starts the lookup (VodLibrary)
+  }
+
   /// Fetches a gateway URL. Never touches the network directly: the client is
   /// pinned to loopback with proxies disabled.
   static Future<Uint8List> fetchViaVpn(String gatewayUrl, {Duration timeout = const Duration(seconds: 30)}) async {

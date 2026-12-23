@@ -14,8 +14,8 @@ var testCats = [][2]string{{"1", "Action"}, {"2", "Kids"}}
 
 func TestVodItemsToleratesPanelQuirks(t *testing.T) {
 	in := `[
-	 {"stream_id":10,"name":" Heat (1995) ","category_id":"1","category_ids":[1,2,99],"stream_icon":"http://i/h.jpg","rating":"8.3","added":"1700000000","container_extension":"mkv"},
-	 {"stream_id":"11","name":null,"title":"Up","category_id":2,"rating":7,"year":"2009","added":1700000001,"container_extension":".mp4"},
+	 {"stream_id":10,"name":" Heat (1995) ","category_id":"1","category_ids":[1,2,99],"stream_icon":"http://i/h.jpg","rating":"8.3","added":"1700000000","container_extension":"mkv","tmdb":"949"},
+	 {"stream_id":"11","name":null,"title":"Up","category_id":2,"rating":7,"year":"2009","added":1700000001,"container_extension":".mp4","tmdb":14160,"genre":"Family"},
 	 {"stream_id":12,"name":"","rating":"N/A","added":"","category_ids":"x"},
 	 "junk",
 	 {"name":"no id"}
@@ -25,9 +25,9 @@ func TestVodItemsToleratesPanelQuirks(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := json.Marshal(got)
-	want := `[["10","Heat (1995)",[0,1],"http://i/h.jpg",1995,8.3,1700000000,"mkv"],` +
-		`["11","Up",[1],"",2009,7,1700000001,"mp4"],` +
-		`["12","Untitled 12",[],"",0,0,0,""]]`
+	want := `[["10","Heat (1995)",[0,1],"http://i/h.jpg",1995,8.3,1700000000,"mkv",949,""],` +
+		`["11","Up",[1],"",2009,7,1700000001,"mp4",14160,"Family"],` +
+		`["12","Untitled 12",[],"",0,0,0,"",0,""]]`
 	if string(b) != want {
 		t.Fatalf("\n got %s\nwant %s", b, want)
 	}

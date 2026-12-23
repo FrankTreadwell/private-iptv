@@ -4,6 +4,7 @@ import '../core/app_controller.dart';
 import '../core/epg.dart';
 import 'epg_url_list.dart';
 import 'favorites_guide_screen.dart';
+import 'movie_genres_section.dart';
 import 'on_demand_section.dart';
 import 'playlist_source_fields.dart';
 import 'profiles_screen.dart';
@@ -123,6 +124,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               Text('Movies and TV shows', style: theme.textTheme.titleLarge),
               const SizedBox(height: 4),
               const OnDemandSection(),
+              const SizedBox(height: 24),
+              const MovieGenresSection(),
               const Divider(height: 40),
               Form(
                 key: _form,

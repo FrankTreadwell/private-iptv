@@ -27,8 +27,9 @@ type vodRequest struct {
 type vodCatalog struct {
 	Categories [][2]string `json:"categories"` // id, name
 	// Entries are arrays to keep the result small:
-	// id, name, category indexes, poster, year, rating, added (unix), extension
-	Items [][8]any `json:"items"`
+	// id, name, category indexes, poster, year, rating, added (unix), extension,
+	// TMDB number (0 = unknown), genre text (series only)
+	Items [][10]any `json:"items"`
 }
 
 const (
@@ -83,6 +84,9 @@ type vodEntry struct {
 	Added        flexStr  `json:"added"`
 	LastModified flexStr  `json:"last_modified"`
 	Ext          flexStr  `json:"container_extension"`
+	Tmdb         flexStr  `json:"tmdb"`
+	TmdbID       flexStr  `json:"tmdb_id"`
+	Genre        flexStr  `json:"genre"`
 }
 
 type vodCategory struct {
@@ -149,12 +153,12 @@ func parseVodCategories(r io.Reader) ([][2]string, error) {
 	return out, err
 }
 
-func parseVodItems(r io.Reader, idKey string, cats [][2]string) ([][8]any, error) {
+func parseVodItems(r io.Reader, idKey string, cats [][2]string) ([][10]any, error) {
 	index := make(map[string]int, len(cats))
 	for i, c := range cats {
 		index[c[0]] = i
 	}
-	out := [][8]any{}
+	out := [][10]any{}
 	seen := 0
 	err := eachJSON(r, func(d *json.Decoder) error {
 		var e vodEntry
@@ -183,13 +187,15 @@ func parseVodItems(r io.Reader, idKey string, cats [][2]string) ([][8]any, error
 				in = append(in, i)
 			}
 		}
-		out = append(out, [8]any{
+		out = append(out, [10]any{
 			id, name, in,
 			firstOf(e.Icon, e.Cover),
 			vodYear(string(e.Year), firstOf(e.ReleaseDate, e.ReleaseDate2), name),
 			vodRating(string(e.Rating)),
 			vodTime(firstOf(e.Added, e.LastModified)),
 			strings.TrimPrefix(string(e.Ext), "."),
+			vodTime(firstOf(e.Tmdb, e.TmdbID)), // same rules: a positive whole number
+			string(e.Genre),
 		})
 		return nil
 	})
