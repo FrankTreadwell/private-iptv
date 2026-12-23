@@ -3,6 +3,9 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:private_iptv/core/updater.dart';
 
+/// Windows PowerShell's Out-File writes UTF-16.
+String _decode(List<int> b) => String.fromCharCodes(b.where((c) => c != 0));
+
 void main() {
   test('the update helper really runs and replaces the app folder', () async {
     final dir = await Directory.systemTemp.createTemp('iptv_installer_test');
@@ -27,7 +30,8 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 500));
     }
     expect(await log.exists(), isTrue, reason: 'the helper never ran');
-    expect(await File('${dest.path}\\new.txt').exists(), isTrue);
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(await File('${dest.path}\\new.txt').exists(), isTrue, reason: _decode(await log.readAsBytes()));
     await Future<void>.delayed(const Duration(seconds: 2)); // let it finish before cleanup
   }, skip: !Platform.isWindows, timeout: const Timeout(Duration(minutes: 1)));
 }

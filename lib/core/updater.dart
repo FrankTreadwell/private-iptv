@@ -396,7 +396,13 @@ try {
     if ($p -and -not $p.WaitForExit(60000)) { throw 'the app did not exit' }
     $stage = Join-Path $work 'staged'
     if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
-    Expand-Archive -LiteralPath $Zip -DestinationPath $stage -Force
+    # Not Expand-Archive: which version loads depends on the PC (PowerShell 7).
+    # The folder must exist first: with a short TEMP path (C:\Users\LONGNA~1)
+    # .NET can only then expand it, and otherwise refuses to unpack into it.
+    New-Item -ItemType Directory $stage | Out-Null
+    $stage = [IO.Path]::GetFullPath($stage)
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($Zip, $stage)
     if (-not (Test-Path (Join-Path $stage 'private_iptv.exe'))) { throw 'the update has no private_iptv.exe' }
     # Files can stay locked for a moment after exit; robocopy retries.
     robocopy $stage $Dest /E /R:20 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
