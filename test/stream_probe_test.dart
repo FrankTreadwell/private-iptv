@@ -24,6 +24,17 @@ void main() {
     expect(await explain(458, ''), contains('HTTP 458'));
   });
 
+  test('says when another VPN server may help', () async {
+    for (final status in [403, 404, 511]) {
+      final s = await explain(status, '');
+      expect(s, allOf(contains('HTTP $status'), contains('VPN server')));
+      expect(resetMayHelp(s), isTrue);
+    }
+    // Too many quick changes: another one would make it worse.
+    expect(resetMayHelp(await explain(460, '')), isFalse);
+    expect(resetMayHelp('The stream stopped before the end.'), isFalse);
+  });
+
   test('reports an empty answer', () async {
     expect(await explain(200, ''), contains('sent no video'));
   });

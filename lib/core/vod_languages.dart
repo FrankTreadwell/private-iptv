@@ -26,6 +26,14 @@ abstract final class VodLanguages {
   /// The "US" of "NF - Ozark (2017) (US)".
   static String? countryOf(String name) => _country.firstMatch(name)?.group(1);
 
+  /// The language of that country ("en"); empty if it isn't clear.
+  static String spokenIn(String name) => _spoken[countryOf(name)] ?? '';
+  static const _spoken = {
+    'US': 'en', 'GB': 'en', 'UK': 'en', 'AU': 'en', 'NZ': 'en', 'IE': 'en', 'CA': 'en', 'IT': 'it', 'JP': 'ja', 'KR': 'ko', 'FR': 'fr', //
+    'DE': 'de', 'AT': 'de', 'ES': 'es', 'MX': 'es', 'AR': 'es', 'CO': 'es', 'BR': 'pt', 'PT': 'pt', 'TR': 'tr', 'SE': 'sv', 'NO': 'no', //
+    'DK': 'da', 'PL': 'pl', 'NL': 'nl', 'CN': 'zh', 'TW': 'zh', 'TH': 'th',
+  };
+
   static final _country = RegExp(r'\(([A-Z]{2})\)\s*$');
   static const _countries = {'US', 'GB', 'UK', 'CA', 'AU', 'NZ', 'IE', 'ZA', 'IT'};
 

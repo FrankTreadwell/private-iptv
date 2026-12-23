@@ -8,6 +8,7 @@ import 'package:ffi/ffi.dart';
 import 'epg.dart';
 import 'vod.dart';
 import 'vod_genres.dart';
+import 'vod_versions.dart';
 
 /// Bindings to the Go VPN core (piacore.dll / libpiacore.so).
 ///
@@ -195,7 +196,7 @@ class VpnCore {
         final n = _Native.instance;
         final p = requestJson.toNativeUtf8();
         try {
-          return VodGenres.sort(VodCatalog.decode(kind, n.take(n.vodCatalog(p))), allLanguages: allLanguages);
+          return VodVersions.merge(VodGenres.sort(VodCatalog.decode(kind, n.take(n.vodCatalog(p))), allLanguages: allLanguages));
         } finally {
           malloc.free(p);
         }

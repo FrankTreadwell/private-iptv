@@ -4,6 +4,22 @@ import 'dart:io';
 
 import 'gateway.dart';
 
+/// A provider that doesn't accept a VPN server says so in odd ways: seen are
+/// 404 for every movie together with 511 for every channel, while another
+/// server of the same region worked. After several quick changes of server it
+/// answered 460 to everything for a while.
+String refusedStream(int status) => switch (status) {
+      460 => '$_refused (HTTP 460). It may still count an earlier stream as open. Stop other players, wait a few minutes and try again.',
+      401 || 403 || 404 || 511 => '$_refused (HTTP $status). It may not accept the current VPN server: '
+          'reset the connection to use another one. If other titles and channels play, this one is missing at the provider.',
+      _ => '$_refused. ${ProviderHttpException(status)}',
+    };
+
+const _refused = 'The provider refused this stream';
+
+/// Whether another VPN server may help against [failure].
+bool resetMayHelp(String failure) => failure.startsWith(_refused) && !failure.contains('HTTP 460');
+
 /// Explains why a stream didn't open. mpv only says "Failed to open", so this
 /// asks for the same gateway URL once more and reads the answer. It never
 /// touches the network directly: loopback only, proxies disabled. The result
@@ -30,7 +46,7 @@ Future<String> explainStreamFailure(String gatewayUrl, {Duration timeout = const
         return "The provider's stream server can't be reached through the VPN$reason.";
       }
     }
-    if (resp.statusCode ~/ 100 != 2) return 'The provider refused this stream. ${ProviderHttpException(resp.statusCode)}';
+    if (resp.statusCode ~/ 100 != 2) return refusedStream(resp.statusCode);
     if (first.isEmpty) return 'The provider accepted the request but sent no video.';
     final type = resp.headers.contentType?.mimeType ?? 'unknown type';
     return "The provider answered, but not with a stream that can be played ($type).";

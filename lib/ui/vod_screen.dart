@@ -352,11 +352,28 @@ class PosterCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Expanded(child: ClipRRect(borderRadius: BorderRadius.circular(6), child: Poster(url: item.poster, kind: item.kind))),
+            Expanded(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: Stack(fit: StackFit.expand, children: [
+                  Poster(url: item.poster, kind: item.kind),
+                  if (item.quality?.badge case final badge? when badge.isNotEmpty)
+                    Positioned(
+                      top: 4,
+                      right: 4,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                        decoration: BoxDecoration(color: Colors.black87, borderRadius: BorderRadius.circular(4)),
+                        child: Text(badge, style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
+                      ),
+                    ),
+                ]),
+              ),
+            ),
             const SizedBox(height: 4),
             SizedBox(
               height: Device.isTv ? 36 : 34,
-              child: Text(item.name, style: t.textTheme.bodySmall, maxLines: 2, overflow: TextOverflow.ellipsis),
+              child: Text(item.title, style: t.textTheme.bodySmall, maxLines: 2, overflow: TextOverflow.ellipsis),
             ),
           ],
         ),

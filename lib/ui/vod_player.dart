@@ -11,7 +11,7 @@ import '../core/stream_probe.dart';
 import '../core/vod.dart';
 import '../core/xtream.dart';
 import 'live_player.dart';
-import 'subtitle_choice.dart';
+import 'track_choice.dart';
 
 /// One mpv instance for a movie or an episode. Same enforcement as
 /// [LivePlayer] (protocol whitelist, gateway as http-proxy, gateway URLs
@@ -113,13 +113,45 @@ class VodPlayer {
     _position = p;
   }
 
-  bool _pickSubtitles = false;
+  bool _pickAudio = false, _pickSubtitles = false;
+  AudioTrack? _audio;
 
+  static bool _real(String id) => id != 'auto' && id != 'no';
+
+  /// The file's tracks are known: see [TrackChoice].
   void _onTracks(Tracks t) {
-    final subs = t.subtitle.where((s) => s.id != 'auto' && s.id != 'no').toList();
-    if (!_pickSubtitles || _open == null || subs.isEmpty) return;
-    _pickSubtitles = false;
-    unawaited(player.setSubtitleTrack(SubtitleChoice.pick(subs)));
+    final what = _open;
+    if (what == null) return;
+    final choice = TrackChoice.of(what.choiceKey);
+    final audio = t.audio.where((a) => _real(a.id)).toList();
+    if (_pickAudio && audio.isNotEmpty) {
+      _pickAudio = false;
+      _audio = choice.audio(audio, what.original);
+      unawaited(player.setAudioTrack(_audio!));
+    }
+    final subs = t.subtitle.where((s) => _real(s.id)).toList();
+    if (_pickSubtitles && !_pickAudio && subs.isNotEmpty) {
+      _pickSubtitles = false;
+      unawaited(player.setSubtitleTrack(choice.subtitle(subs, _audio)));
+    }
+  }
+
+  /// Picked by hand. The subtitles follow the audio unless they were too.
+  void chooseAudio(AudioTrack a) {
+    final what = _last;
+    if (what == null) return;
+    final choice = TrackChoice.of(what.choiceKey)..pickAudio(a);
+    _audio = a;
+    unawaited(player.setAudioTrack(a));
+    final subs = player.state.tracks.subtitle.where((s) => _real(s.id)).toList();
+    unawaited(player.setSubtitleTrack(choice.subtitle(subs, a)));
+  }
+
+  void chooseSubtitle(SubtitleTrack s) {
+    final what = _last;
+    if (what == null) return;
+    TrackChoice.of(what.choiceKey).pickSubtitle(s);
+    unawaited(player.setSubtitleTrack(s));
   }
 
   void _onCompleted() {
@@ -158,12 +190,12 @@ class VodPlayer {
     }
     _resumeOnShow = false;
     _gatewayUrl = url;
-    await SubtitleChoice.load();
     // No subtitles until _onTracks picks: mpv would turn on the file's default.
-    await applyMpvProps(player, {'user-agent': kPlayerUserAgent, 'referrer': '', 'sid': 'no'});
+    await applyMpvProps(player, {'user-agent': kPlayerUserAgent, 'referrer': '', 'aid': 'auto', 'sid': 'no'});
     if (_disposed || opens != _opens) return;
     _open = what;
-    _pickSubtitles = true;
+    _pickAudio = _pickSubtitles = true;
+    _audio = null;
     _startingAt = start > Duration.zero ? start : null;
     // Always given: mpv keeps the last one for the next file otherwise.
     await player.open(Media(url, start: start), play: play);

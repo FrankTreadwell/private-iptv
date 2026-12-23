@@ -46,4 +46,10 @@ void main() {
     final all = VodCatalog(VodKind.movie, ['Azione'], [VodItem(kind: VodKind.movie, id: '1', name: 'x', categories: const [0])]);
     expect(identical(VodLanguages.filter(all), all), true);
   });
+
+  test('the language of a show, by the country in its name', () {
+    expect(VodLanguages.spokenIn('NF - Squid Game (2021) (KR)'), 'ko');
+    expect(VodLanguages.spokenIn('EN - Friends (US)'), 'en');
+    expect(VodLanguages.spokenIn('NF - Heat (1995)'), '');
+  });
 }

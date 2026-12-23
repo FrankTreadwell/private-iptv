@@ -13,6 +13,7 @@ import 'package:private_iptv/core/tmdb.dart';
 import 'package:private_iptv/core/vod.dart';
 import 'package:private_iptv/core/vod_genres.dart';
 import 'package:private_iptv/core/vod_library.dart';
+import 'package:private_iptv/core/vod_versions.dart';
 import 'package:private_iptv/core/vpn_core.dart';
 import 'package:private_iptv/ui/home_screen.dart';
 import 'package:private_iptv/ui/vod_details_screen.dart';
@@ -172,15 +173,15 @@ void main() {
       await home(t);
       await t.tap(find.text('Movies'));
       await t.pumpAndSettle();
-      expect(find.text('EN - Heat'), findsOneWidget);
-      expect(find.text('DE - Das Boot'), findsNothing);
+      expect(find.text('Heat'), findsOneWidget);
+      expect(find.text('Das Boot'), findsNothing);
 
       await pick('Show all languages');
-      expect(find.text('DE - Das Boot'), findsOneWidget);
+      expect(find.text('Das Boot'), findsOneWidget);
       expect(downloads, [VodKind.movie, VodKind.movie]); // not the shows too
       await pick('English, Italian & anime only');
-      expect(find.text('DE - Das Boot'), findsNothing);
-      expect(find.text('EN - Heat'), findsOneWidget);
+      expect(find.text('Das Boot'), findsNothing);
+      expect(find.text('Heat'), findsOneWidget);
       expect(saved, [true, false]);
       expect(t.takeException(), isNull);
     });
@@ -207,9 +208,9 @@ void main() {
     expect(y('Horror') < y('Other') && y('Other') < y('Italian') && y('Italian') < y('IT - WESTERN'), isTrue);
     await t.tap(find.text('Horror'));
     await t.pumpAndSettle();
-    expect(find.text('EN - Alien'), findsOneWidget);
-    expect(find.text('NF - Mank'), findsNothing);
-    expect(find.text('EN - Roma'), findsOneWidget); // nobody knows it's Spanish yet
+    expect(find.text('Alien'), findsOneWidget);
+    expect(find.text('Mank'), findsNothing);
+    expect(find.text('Roma'), findsOneWidget); // nobody knows it's Spanish yet
 
     await t.runAsync(() => TmdbGenres.instance.receive(TmdbGenres.encode({
           11: TmdbMovie(const [27, 878], 'en', DateTime.now().millisecondsSinceEpoch ~/ 86400000),
@@ -217,17 +218,17 @@ void main() {
           14: TmdbMovie(const [18], 'es', DateTime.now().millisecondsSinceEpoch ~/ 86400000),
         })));
     await t.pumpAndSettle();
-    expect(find.text('EN - Alien'), findsOneWidget); // still in Horror
-    expect(find.text('EN - Roma'), findsNothing);
+    expect(find.text('Alien'), findsOneWidget); // still in Horror
+    expect(find.text('Roma'), findsNothing);
     expect(find.text('Sci-Fi & Fantasy'), findsOneWidget);
     expect(find.text('Other'), findsNothing);
     await t.tap(find.text('Drama'));
     await t.pumpAndSettle();
-    expect(find.text('NF - Mank'), findsOneWidget);
-    expect(find.text('EN - Roma'), findsNothing);
+    expect(find.text('Mank'), findsOneWidget);
+    expect(find.text('Roma'), findsNothing);
     await t.tap(find.text('IT - WESTERN'));
     await t.pumpAndSettle();
-    expect(find.text('IT - Django'), findsOneWidget);
+    expect(find.text('Django'), findsOneWidget);
     expect(t.takeException(), isNull);
   });
 
@@ -259,6 +260,78 @@ void main() {
     expect(find.text('Pilot'), findsNothing);
     expect(t.takeException(), isNull);
   });
+
+  for (final tv in [false, true]) {
+    testWidgets('${tv ? 'TV' : 'phone'}: copies are one entry, 4K first; a show gets missing episodes from another copy', (t) async {
+      Device.isTv = tv;
+      size(t, tv ? 960 : 400, tv ? 540 : 900);
+      lib.downloadCatalog = (k, _) async => VodVersions.merge(
+          VodCatalog(k, [
+            'EN - ALL'
+          ], [
+            VodItem(kind: k, id: '1', name: 'EN - Heat (1995)', categories: const [0], added: 2, tmdb: 5, genres: 4, ext: 'mkv'),
+            VodItem(kind: k, id: '2', name: '4K-EN - Heat (1995)', categories: const [0], added: 1, tmdb: 5, genres: 4, ext: 'mkv'),
+          ]),
+          dolbyVision: true);
+      final asked = <String>[];
+      lib.fetchText = (url) async {
+        final uhd = url.contains('id%3D2') || url.contains('id=2');
+        asked.add(uhd ? '4K' : 'HD');
+        return jsonEncode({
+          'info': {'plot': uhd ? 'Sharp.' : 'Plain.'},
+          'episodes': {
+            if (!uhd)
+              '1': [
+                {'id': 10, 'episode_num': 1, 'title': 'Pilot'}
+              ],
+            '2': [
+              {'id': uhd ? 20 : 11, 'episode_num': 1, 'title': uhd ? 'Return in 4K' : 'Return'}
+            ],
+          },
+        });
+      };
+      bool chosen(String label) => t.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, label)).selected;
+
+      await home(t);
+      await t.tap(find.text('Movies'));
+      await t.pumpAndSettle();
+      expect(find.text('Heat'), findsOneWidget);
+      expect(find.text('4K'), findsOneWidget);
+      await t.tap(find.text('Heat'));
+      await t.pumpAndSettle();
+      expect(asked, ['4K']);
+      expect(chosen('4K · English'), isTrue);
+      expect(find.text('Sharp.'), findsOneWidget);
+      if (tv) {
+        await t.sendKeyEvent(LogicalKeyboardKey.arrowDown); // from Play
+        await t.pump();
+        await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await t.pump();
+        await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      } else {
+        await t.tap(find.text('HD · English'));
+      }
+      await t.pumpAndSettle();
+      expect(chosen('HD · English'), isTrue);
+      expect(find.text('Plain.'), findsOneWidget);
+      Navigator.of(t.element(find.byType(VodDetailsScreen))).pop();
+      await t.pumpAndSettle();
+
+      await t.tap(find.text('TV Shows'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Heat'));
+      await t.pumpAndSettle();
+      expect(find.text('Season 1'), findsOneWidget); // only the HD copy has it
+      await t.tap(find.text('Season 2'));
+      await t.pumpAndSettle();
+      expect(find.text('Return in 4K'), findsOneWidget);
+      expect(find.text('Return'), findsNothing);
+      await t.tap(find.text('HD · English'));
+      await t.pumpAndSettle();
+      expect(find.text('Return'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    });
+  }
 
   testWidgets('restricted profiles get Live TV only, also when switched while a title is open', (t) async {
     size(t, 390, 800);

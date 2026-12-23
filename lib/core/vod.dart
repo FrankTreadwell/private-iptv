@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'vod_genres.dart';
+import 'vod_versions.dart';
 
 /// On-demand titles from an Xtream provider. Everything here is pure (no I/O).
 /// Nothing holds a URL with the login in it: stream URLs are built when a
@@ -20,18 +21,52 @@ class VodItem {
     required this.name,
     this.categories = const [],
     this.poster = '',
-    this.year = 0,
+    int year = 0,
     this.rating = 0,
     this.added = 0,
     this.ext = '',
     this.tmdb = 0,
     this.genreText = '',
     this.genres = 0,
+    this.quality,
+    this.versions = const [],
+    String? title,
     String? searchKey,
-  }) : searchKey = searchKey ?? foldTitle(name);
+  })  : year = year > 0 ? year : VodVersions.year(name),
+        title = title ??= VodVersions.title(name),
+        searchKey = searchKey ?? foldTitle(title);
+
+  /// One entry for several copies of a title, the best first.
+  factory VodItem.joined(List<VodItem> all, {required String title}) {
+    final best = all.first;
+    T first<T>(T Function(VodItem) of, T none) => all.map(of).firstWhere((v) => v != none, orElse: () => none);
+    var genres = all.fold(0, (m, it) => m | it.genres);
+    if (genres != VodGenre.other.bit) genres &= ~VodGenre.other.bit;
+    if (genres & VodGenre.anime.bit != 0) genres &= ~VodGenre.animation.bit;
+    return VodItem(
+      kind: best.kind, id: best.id, name: best.name, title: title, quality: best.quality, ext: best.ext, //
+      categories: {for (final it in all) ...it.categories}.toList(growable: false),
+      poster: first((it) => it.poster, ''),
+      year: first((it) => it.year, 0),
+      rating: first((it) => it.rating, 0),
+      added: all.map((it) => it.added).reduce((a, b) => a > b ? a : b),
+      tmdb: first((it) => it.tmdb, 0),
+      genreText: first((it) => it.genreText, ''),
+      genres: genres,
+      versions: all,
+      searchKey: {for (final it in all) it.searchKey}.join(' '),
+    );
+  }
 
   final VodKind kind;
   final String id, name, poster, ext;
+
+  /// [name] without the provider's labels and the year, to show.
+  final String title;
+
+  /// Set by [VodVersions.merge]. [versions] is empty for a single copy.
+  final VodQuality? quality;
+  final List<VodItem> versions;
 
   /// Indexes into [VodCatalog.categories].
   final List<int> categories;
@@ -45,15 +80,17 @@ class VodItem {
   final String genreText;
   final int genres;
 
-  /// [name] prepared for searching (see [foldTitle]).
+  /// [title] prepared for searching (see [foldTitle]).
   final String searchKey;
 
   VodItem inCategories(List<int> categories) => _copy(categories, genres);
   VodItem withGenres(int genres) => _copy(categories, genres);
 
-  VodItem _copy(List<int> categories, int genres) => VodItem(
+  VodItem withQuality(VodQuality q) => _copy(categories, genres, q);
+
+  VodItem _copy(List<int> categories, int genres, [VodQuality? q]) => VodItem(
       kind: kind, id: id, name: name, categories: categories, poster: poster, year: year, rating: rating, added: added, ext: ext, //
-      tmdb: tmdb, genreText: genreText, genres: genres, searchKey: searchKey);
+      tmdb: tmdb, genreText: genreText, genres: genres, title: title, searchKey: searchKey, quality: q ?? quality, versions: versions);
 }
 
 class VodCatalog {
@@ -217,6 +254,29 @@ class VodDetails {
   /// Season number -> its episodes in order (series only).
   final Map<int, List<VodEpisode>> seasons;
 
+  /// The first copy's episodes, with those it lacks from the next ones: a 4K
+  /// copy often has the latest season only.
+  static Map<int, List<VodEpisode>> joinSeasons(Iterable<VodDetails> copies) {
+    final all = <int, Map<int, VodEpisode>>{};
+    final doubles = <int, List<VodEpisode>>{}; // numbered twice within a copy
+    for (final d in copies) {
+      for (final MapEntry(key: s, value: eps) in d.seasons.entries) {
+        final had = {...?all[s]?.keys};
+        for (final e in eps) {
+          if (had.contains(e.number)) continue;
+          final season = all[s] ??= {};
+          season.containsKey(e.number) ? (doubles[s] ??= []).add(e) : season[e.number] = e;
+        }
+      }
+    }
+    return {
+      for (final s in all.keys.toList()..sort(_specialsLast))
+        s: [...all[s]!.values, ...?doubles[s]]..sort((a, b) => a.number.compareTo(b.number)),
+    };
+  }
+
+  static int _specialsLast(int a, int b) => a == b ? 0 : (a == 0 ? 1 : (b == 0 ? -1 : a.compareTo(b)));
+
   static String _s(Object? v) => v is String ? v.trim() : (v is num ? '$v' : '');
   static String _first(Iterable<Object?> vs) => vs.map(_s).firstWhere((s) => s.isNotEmpty, orElse: () => '');
   static Map<dynamic, dynamic> _m(Object? v) => v is Map ? v : const {};
@@ -299,24 +359,30 @@ class VodDetails {
     for (final l in seasons.values) {
       l.sort((a, b) => a.number.compareTo(b.number));
     }
-    // Specials (season 0) last.
-    final order = seasons.keys.toList()..sort((a, b) => a == 0 ? 1 : (b == 0 ? -1 : a.compareTo(b)));
+    final order = seasons.keys.toList()..sort(_specialsLast);
     return _from(_m(j['info']), seasons: {for (final s in order) s: seasons[s]!});
   }
 }
 
 /// Something the on-demand player can open. Holds ids, not a URL.
 class VodPlayable {
-  const VodPlayable({required this.kind, required this.id, required this.ext, required this.title, this.subtitle = ''});
+  const VodPlayable({required this.kind, required this.id, required this.ext, required this.title, this.subtitle = '', this.original = ''});
 
-  factory VodPlayable.movie(VodItem m, String ext) =>
-      VodPlayable(kind: VodKind.movie, id: m.id, ext: ext, title: m.name, subtitle: m.year > 0 && !m.name.contains('${m.year}') ? '${m.year}' : '');
+  /// [copy] is one of [m]'s versions.
+  factory VodPlayable.movie(VodItem m, String ext, {VodItem? copy, String original = ''}) =>
+      VodPlayable(kind: VodKind.movie, id: (copy ?? m).id, ext: ext, title: m.title, subtitle: m.year > 0 ? '${m.year}' : '', original: original);
 
-  factory VodPlayable.episode(VodItem show, VodEpisode e) =>
-      VodPlayable(kind: VodKind.series, id: e.id, ext: e.ext, title: show.name, subtitle: '${e.code} · ${e.title}');
+  factory VodPlayable.episode(VodItem show, VodEpisode e, {String original = ''}) =>
+      VodPlayable(kind: VodKind.series, id: e.id, ext: e.ext, title: show.title, subtitle: '${e.code} · ${e.title}', original: original);
 
   final VodKind kind;
   final String id, ext, title, subtitle;
+
+  /// Its original language ("ja"), empty if unknown.
+  final String original;
+
+  /// The same for all episodes of a show.
+  String get choiceKey => '${kind.name} $title';
 }
 
 /// 1:02:03, or 4:05 for less than an hour.

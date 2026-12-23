@@ -9,10 +9,10 @@ import 'package:media_kit_video/media_kit_video.dart';
 import '../core/app_controller.dart';
 import '../core/device.dart';
 import '../core/epg.dart' show hhmm, redactUrl;
+import '../core/stream_probe.dart' show resetMayHelp;
 import '../core/vod.dart';
 import '../core/vod_library.dart';
 import 'lip_sync.dart';
-import 'subtitle_choice.dart';
 import 'vod_player.dart';
 
 /// Plays a movie or an episode through the VPN gateway (see PlayerScreen for
@@ -198,7 +198,9 @@ class _VodPlayerScreenState extends State<VodPlayerScreen> {
     }
     if (held) return KeyEventResult.handled;
     if (k == LogicalKeyboardKey.select || k == LogicalKeyboardKey.enter) {
-      if (_err != null || _blocked) {
+      if (_canReset) {
+        _reset();
+      } else if (_err != null || _blocked) {
         _play();
       } else {
         _playPause();
@@ -222,11 +224,18 @@ class _VodPlayerScreenState extends State<VodPlayerScreen> {
     return KeyEventResult.handled;
   }
 
+  bool get _canReset => !_blocked && _err != null && resetMayHelp(_err!);
+
+  /// Another VPN server; [_onApp] then opens the title again.
+  void _reset() {
+    if (!app.busy) app.resetConnections(reloadChannels: false);
+  }
+
   Future<void> _openMenu() async {
     if (_menu) return;
     _menu = true;
     _poke();
-    await showDialog<void>(context: context, builder: (_) => _TrackMenu(player: _player));
+    await showDialog<void>(context: context, builder: (_) => _TrackMenu(vod: _vod));
     _menu = false;
     if (mounted) {
       _focus.requestFocus();
@@ -316,7 +325,16 @@ class _VodPlayerScreenState extends State<VodPlayerScreen> {
               const SizedBox(height: 12),
               Text(text, textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontSize: 18)),
               const SizedBox(height: 16),
-              if (action != null)
+              if (_canReset) ...[
+                ExcludeFocus(
+                  child: FilledButton.icon(
+                    onPressed: app.busy ? null : _reset,
+                    icon: const Icon(Icons.restart_alt),
+                    label: Text(Device.isTv ? 'Press OK to reset the connection' : 'Reset connection and try again'),
+                  ),
+                ),
+                if (!Device.isTv) ...[const SizedBox(height: 8), ExcludeFocus(child: TextButton(onPressed: _play, child: const Text('Try again')))],
+              ] else if (action != null)
                 ExcludeFocus(child: FilledButton(onPressed: _play, child: Text(Device.isTv ? 'Press OK: $action' : action)))
               else
                 const Text('Waiting for the tunnel…', style: _dim),
@@ -417,15 +435,15 @@ class _VodPlayerScreenState extends State<VodPlayerScreen> {
 
 /// Audio track, subtitles and sound delay. A plain list, so a remote works.
 class _TrackMenu extends StatefulWidget {
-  const _TrackMenu({required this.player});
-  final Player player;
+  const _TrackMenu({required this.vod});
+  final VodPlayer vod;
 
   @override
   State<_TrackMenu> createState() => _TrackMenuState();
 }
 
 class _TrackMenuState extends State<_TrackMenu> {
-  Player get p => widget.player;
+  Player get p => widget.vod.player;
 
   static String _label(int n, String? title, String? language, String? codec) {
     final parts = [
@@ -467,25 +485,19 @@ class _TrackMenuState extends State<_TrackMenu> {
                       _label(i + 1, t.title, t.language, t.codec),
                       // "auto" is mpv's own pick: usually the first track.
                       now.audio.id == t.id || now.audio.id == 'auto' && (t.isDefault ?? false),
-                      () => p.setAudioTrack(t),
+                      () => widget.vod.chooseAudio(t),
                       autofocus: i == 0,
                     ),
                   const SizedBox(height: 8),
                   Padding(padding: const EdgeInsets.symmetric(horizontal: 16), child: Text('Subtitles', style: head)),
-                  _row('Off', !real(now.subtitle.id), () {
-                    SubtitleChoice.save(null);
-                    p.setSubtitleTrack(SubtitleTrack.no());
-                  }, autofocus: audio.isEmpty),
+                  _row('Off', !real(now.subtitle.id), () => widget.vod.chooseSubtitle(SubtitleTrack.no()), autofocus: audio.isEmpty),
                   if (subs.isEmpty && audio.isNotEmpty)
                     const ListTile(
                       dense: true,
                       title: Text("This copy has no subtitles to turn on. Any text you see is part of the picture and can't be turned off."),
                     ),
                   for (final (i, t) in subs.indexed)
-                    _row(_label(i + 1, t.title, t.language, t.codec), now.subtitle.id == t.id, () {
-                      SubtitleChoice.save(t);
-                      p.setSubtitleTrack(t);
-                    }),
+                    _row(_label(i + 1, t.title, t.language, t.codec), now.subtitle.id == t.id, () => widget.vod.chooseSubtitle(t)),
                   const SizedBox(height: 8),
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
