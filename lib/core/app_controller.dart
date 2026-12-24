@@ -7,6 +7,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 
+import 'channel_groups.dart';
 import 'epg.dart';
 import 'favorites_carry_over.dart';
 import 'gateway.dart';
@@ -645,6 +646,8 @@ class AppController extends ChangeNotifier {
   /// Provider login uses the Xtream player_api.php (what TiviMate/Smarters
   /// use), falling back to the get.php M3U only if the API does not exist.
   Future<Playlist> _loadPlaylist(Settings s) async {
+    // From the live settings: [s] may be only a new login being tried.
+    final keep = {for (final p in settings.profiles) ...[...p.favorites, ...p.allowedChannels]};
     final gw = gateway;
     if (gw == null || !vpnUp) throw StateError('VPN is not connected');
     final login = s.source == PlaylistSource.login;
@@ -663,11 +666,11 @@ class AppController extends ChangeNotifier {
         final cats = await fetchViaVpn(gw.fetch(x.categoriesUrl)).then((b) => utf8.decode(b, allowMalformed: true)).catchError((_) => '[]');
         final streams = await fetchViaVpn(gw.fetch(x.streamsUrl), timeout: const Duration(seconds: 90));
         final format = ext;
-        return Isolate.run(() => x.buildPlaylist(cats, utf8.decode(streams, allowMalformed: true), format));
+        return Isolate.run(() => ChannelGroups.filter(x.buildPlaylist(cats, utf8.decode(streams, allowMalformed: true), format), keep));
       }
     }
     final bytes = await fetchViaVpn(gw.fetch(s.effectivePlaylistUrl), timeout: const Duration(seconds: 60));
-    return Isolate.run(() => parseM3u(utf8.decode(bytes, allowMalformed: true)));
+    return Isolate.run(() => ChannelGroups.filter(parseM3u(utf8.decode(bytes, allowMalformed: true)), keep));
   }
 
   /// Asks the provider whether it also has movies and series (not for

@@ -24,6 +24,9 @@ class Channel {
   /// embed the IPTV password and change if it does.
   /// Built once: it's looked up for every row, sort and favorite check.
   late final String favKey = '$name\u0001$tvgId';
+
+  Channel withoutGroup() =>
+      Channel(index: index, name: name, url: url, logo: logo, tvgId: tvgId, tvgName: tvgName, userAgent: userAgent, referrer: referrer);
 }
 
 class Playlist {
