@@ -1,17 +1,18 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
 import '../core/app_controller.dart';
 import '../core/device.dart';
+import '../core/espn.dart';
 import '../core/gateway.dart';
 import '../core/m3u.dart';
 import '../core/sports.dart';
 import 'player_screen.dart';
 import 'route_rebuild.dart';
 
-/// Sports hub: the day's games (from ESPN's scoreboard, through the VPN),
+/// Sports hub: the day's games (from ESPN's scoreboard, the one thing
+/// fetched outside the VPN: see espn.dart),
 /// each with the playlist channels it's on. Only channels the active profile
 /// can see are offered; favorites first, then US/UK channels.
 class SportsScreen extends StatefulWidget {
@@ -54,9 +55,10 @@ class _SportsScreenState extends State<SportsScreen> with RebuildWhenVisible {
     super.initState();
     app.addListener(_onApp);
     _load(0);
-    // Live scores: refresh today's games every minute while open.
+    // Live scores: refresh today's games every minute while open. A day that
+    // couldn't be loaded is tried again.
     _tick = Timer.periodic(const Duration(minutes: 1), (_) {
-      if (_day == 0 && mounted && isOnTop) _load(0, quiet: true);
+      if (mounted && isOnTop && (_day == 0 || !_games.containsKey(_day))) _load(_day, quiet: true);
     });
   }
 
@@ -76,7 +78,6 @@ class _SportsScreenState extends State<SportsScreen> with RebuildWhenVisible {
     for (final day in _games.keys.toList()) {
       if (_matchedFor[day] != key) _rematch(day);
     }
-    if (app.vpnUp && _error != null && !_games.containsKey(_day)) _load(_day);
     rebuild();
   }
 
@@ -85,24 +86,14 @@ class _SportsScreenState extends State<SportsScreen> with RebuildWhenVisible {
     return DateTime(n.year, n.month, n.day + offset);
   }
 
-  Future<String> _fetch(String url) async {
-    final gw = app.gateway;
-    if (gw == null || !app.vpnUp) throw StateError('VPN is down');
-    return utf8.decode(await AppController.fetchViaVpn(gw.fetch(url), timeout: const Duration(seconds: 20)), allowMalformed: true);
-  }
-
   Future<void> _load(int day, {bool quiet = false}) async {
     if (_loading.contains(day)) return;
-    if (!app.vpnUp) {
-      setState(() => _error = 'The VPN is down, so games can\'t be loaded.');
-      return;
-    }
     setState(() {
       _loading.add(day);
       if (!quiet) _error = null;
     });
     try {
-      final games = await loadGames(_date(day), _fetch);
+      final games = await loadGames(_date(day), fetchScoreboard);
       if (!mounted) return;
       // Reuse the channels already found for these games.
       final known = _matches[day];
@@ -117,7 +108,7 @@ class _SportsScreenState extends State<SportsScreen> with RebuildWhenVisible {
       }
       rebuild(() {
         _games[day] = games;
-        if (games.isEmpty && !quiet) _error = null;
+        _error = null;
       });
       if (missing) _rematch(day);
     } catch (e) {
@@ -300,7 +291,7 @@ class _SportsScreenState extends State<SportsScreen> with RebuildWhenVisible {
         }
 
         if (games == null) {
-          items.add(() => _message(busy ? 'Loading games through the VPN…' : (_error ?? ''), busy));
+          items.add(() => _message(busy ? 'Loading games…' : (_error ?? ''), busy));
         } else if (shown.isEmpty) {
           items.add(() => _message(_error ?? 'No games on this day.', false));
         } else {

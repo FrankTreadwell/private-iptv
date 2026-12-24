@@ -5,8 +5,8 @@ import 'epg.dart';
 import 'm3u.dart';
 
 // Sports hub data: the day's games come from ESPN's public scoreboard (one
-// entry per game, so no duplicates), fetched through the VPN gateway like
-// everything else. Each game is then matched to playlist channels by its TV
+// entry per game, so no duplicates), fetched outside the VPN by espn.dart.
+// Each game is then matched to playlist channels by its TV
 // networks, the guide and event-channel names.
 
 /// A league read from ESPN's scoreboard.
@@ -173,8 +173,8 @@ Future<List<List<Game>>> _parseAllInIsolate(List<(String, League)> bodies) => Is
         }(),
     ]);
 
-/// Loads every league's games for [day]. [fetch] gets a URL through the VPN
-/// (returns the body). Leagues that fail are left out; if every one fails,
+/// Loads every league's games for [day]. [fetch] gets a URL and returns
+/// the body. Leagues that fail are left out; if every one fails,
 /// the first error is thrown so the screen can say why.
 Future<List<Game>> loadGames(DateTime day, Future<String> Function(String url) fetch) async {
   Object? firstError;

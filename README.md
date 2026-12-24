@@ -19,6 +19,8 @@ There are five layers of enforcement:
 4. **mpv's `http-proxy` is the gateway** (with Basic auth). Any URL the player opens that wasn't rewritten, such as an absolute DASH `BaseURL` or an HTTPS `CONNECT`, still goes through the tunnel.
 5. **FFmpeg protocol whitelist** is `http,https,tcp,tls,crypto,httpproxy,data`. UDP, RTP, RTMP and RTSP can't be opened at all. Channels that use those schemes show as unsupported, because they can't be routed through the gateway.
 
+**One exception:** the Sports page gets its game list and scores from ESPN's public scoreboard over the normal internet connection, because ESPN refuses VPN servers. ESPN sees your real IP address, a league and a date, nothing about your provider or channels. `lib/core/espn.dart` refuses any other address. Team logos and the games' streams still go through the tunnel.
+
 **How a connection is verified:**
 - The app logs in to PIA, then registers a fresh WireGuard key with the server's API on port 1337. That TLS connection is pinned to PIA's CA in `native/vpn/ca.rsa.4096.crt`, taken from [pia-foss/manual-connections](https://github.com/pia-foss/manual-connections), and the server's CN is checked.
 - The tunnel counts as up only after a DNS lookup through PIA's in-tunnel DNS server succeeds (that server is reachable only through the tunnel) and a WireGuard handshake has completed.

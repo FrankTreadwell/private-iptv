@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Private IPTV: an IPTV player for Windows (portable 64-bit exe) and Android (phones and Android TV). It's a personal app for one user. **All streaming goes through an in-process PIA WireGuard tunnel; if the tunnel isn't verified up, nothing plays (fail-closed).** README.md explains the five enforcement layers. Don't add any code path that fetches playlist, logo, guide or stream data over the host network.
+Private IPTV: an IPTV player for Windows (portable 64-bit exe) and Android (phones and Android TV). It's a personal app for one user. **All streaming goes through an in-process PIA WireGuard tunnel; if the tunnel isn't verified up, nothing plays (fail-closed).** README.md explains the five enforcement layers. Don't add any code path that fetches playlist, logo, guide or stream data over the host network. The one exception, chosen by the user, is ESPN's public scoreboard for the Sports page (`lib/core/espn.dart`), because ESPN answers VPN servers with 403; team logos still go through the tunnel.
 
 ## Before starting any feature: back up the real settings
 
