@@ -11,8 +11,10 @@ import '../core/vod.dart';
 import '../core/vod_genres.dart';
 import '../core/vod_languages.dart';
 import '../core/vod_library.dart';
+import '../core/watch_history.dart';
 import 'route_rebuild.dart';
 import 'search_box.dart';
+import 'sync_ui.dart';
 import 'vod_details_screen.dart';
 import 'vpn_badge.dart';
 
@@ -32,7 +34,7 @@ class VodScreen extends StatefulWidget {
   State<VodScreen> createState() => _VodScreenState();
 }
 
-const _recent = -1, _all = -2, _languages = -3, _headingItalian = -4, _headingOther = -5;
+const _recent = -1, _all = -2, _languages = -3, _headingItalian = -4, _headingOther = -5, _continue = -6, _favorites = -7;
 
 // Genres are -100, -101, …; 0 and up are the provider's categories.
 int _ofGenre(VodGenre g) => -100 - g.index;
@@ -55,11 +57,17 @@ class _VodScreenState extends State<VodScreen> with RebuildWhenVisible {
   VodCatalog? _shownFrom;
   List<VodItem> _items = const [];
 
+  /// In Continue watching: where to go on, by title.
+  Map<VodItem, ContinueEntry> _entries = const {};
+  final history = WatchHistory.instance;
+
   @override
   void initState() {
     super.initState();
     app.addListener(_onChange);
     lib.addListener(_onChange);
+    history.addListener(_onWatched);
+    unawaited(history.load());
     _refilter();
     WidgetsBinding.instance.addPostFrameCallback((_) => _ensure());
   }
@@ -74,6 +82,7 @@ class _VodScreenState extends State<VodScreen> with RebuildWhenVisible {
   void dispose() {
     app.removeListener(_onChange);
     lib.removeListener(_onChange);
+    history.removeListener(_onWatched);
     _debounce?.cancel();
     _search.dispose();
     _searchFocus.dispose();
@@ -95,6 +104,28 @@ class _VodScreenState extends State<VodScreen> with RebuildWhenVisible {
     if (!identical(now, _shownFrom) && (now == null || _shownFrom == null || !_inUse)) _refilter();
     _ensure();
     if (widget.active) rebuild();
+  }
+
+  bool get _personal => _query.isEmpty && (_category == _continue || _category == _favorites);
+
+  /// Something was watched or starred, here or on another device. A list
+  /// somebody is moving through stays as it is until they come back to it.
+  void _onWatched() {
+    if (!mounted) return;
+    if (_personal && !(widget.active && isOnTop && _inUse)) _refilter();
+    if (widget.active) rebuild();
+  }
+
+  @override
+  void didPopNext() {
+    if (_personal) {
+      setState(_refilter);
+      // The poster the remote was on may have moved or gone.
+      if (Device.isTv && widget.active) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => mounted && !_grid.hasFocus ? _focusResults() : null);
+      }
+    }
+    super.didPopNext();
   }
 
   /// Somebody is among the posters: an updated list would move them. It shows
@@ -127,17 +158,24 @@ class _VodScreenState extends State<VodScreen> with RebuildWhenVisible {
       _items = const [];
       return;
     }
+    _entries = const {};
+    if (_category == _continue) {
+      final now = history.continueWatching(cat);
+      if (now.isEmpty) _category = _recent;
+      _entries = {for (final c in now) c.item: c};
+    }
+    if (_category == _favorites && history.favorites(cat).isEmpty) _category = _recent;
     if (_category == _recent && cat.recent.isEmpty) _category = _all;
     if (_genreOf(_category) case final g? when cat.inGenre(g).isEmpty) _category = _all;
     _items = _query.isNotEmpty
         ? cat.search(_query)
         : _sortable
             ? _sort.apply(_titles(cat, _category))
-            : cat.recent;
+            : _titles(cat, _category);
   }
 
-  /// Recently added has its own order, and a search shows the best matches first.
-  bool get _sortable => _query.isEmpty && _category != _recent;
+  /// Recently added and the personal lists have their own order, and a search shows the best matches first.
+  bool get _sortable => _query.isEmpty && _category != _recent && !_personal;
 
   Future<void> _pickSort() async {
     final s = await showDialog<VodSort>(
@@ -163,8 +201,13 @@ class _VodScreenState extends State<VodScreen> with RebuildWhenVisible {
     _toTop();
   }
 
-  static List<VodItem> _titles(VodCatalog cat, int c) =>
-      switch (c) { _recent => cat.recent, _all => cat.items, _ => _genreOf(c) != null ? cat.inGenre(_genreOf(c)!) : cat.inCategory(c) };
+  List<VodItem> _titles(VodCatalog cat, int c) => switch (c) {
+        _continue => [for (final e in history.continueWatching(cat)) e.item],
+        _favorites => history.favorites(cat),
+        _recent => cat.recent,
+        _all => cat.items,
+        _ => _genreOf(c) != null ? cat.inGenre(_genreOf(c)!) : cat.inCategory(c),
+      };
 
   void _toTop() {
     if (_scroll.hasClients) _scroll.jumpTo(0);
@@ -231,10 +274,19 @@ class _VodScreenState extends State<VodScreen> with RebuildWhenVisible {
   void _open(VodItem it) => Navigator.of(context).push(MaterialPageRoute(builder: (_) => VodDetailsScreen(item: it)));
 
   String _nameOf(VodCatalog cat, int c) =>
-      switch (c) { _recent => 'Recently added', _all => 'All ${widget.kind.noun}', _ => _genreOf(c)?.label ?? cat.categories[c] };
+      switch (c) {
+        _continue => 'Continue watching',
+        _favorites => 'Favorites',
+        _recent => 'Recently added',
+        _all => 'All ${widget.kind.noun}',
+        _ => _genreOf(c)?.label ?? cat.categories[c],
+      };
+
+  /// Those with something in them.
+  List<int> _personalLists(VodCatalog cat) => [for (final c in const [_continue, _favorites]) if (_titles(cat, c).isNotEmpty) c];
 
   Widget _categories(VodCatalog cat, ValueChanged<int> onSelect) {
-    final special = [if (cat.recent.isNotEmpty) _recent, _all, _languages];
+    final special = [..._personalLists(cat), if (cat.recent.isNotEmpty) _recent, _all, _languages];
     final genres = cat.genres;
     final italian = [for (final c in cat.listed) if (VodLanguages.isItalian(cat.categories[c])) c];
     final others = [for (final c in cat.listed) if (!VodLanguages.isItalian(cat.categories[c])) c];
@@ -323,6 +375,7 @@ class _VodScreenState extends State<VodScreen> with RebuildWhenVisible {
         ),
         body: Column(
           children: [
+            const SaveErrorBanner(),
             if (loading && cat != null) const LinearProgressIndicator(),
             Expanded(
               child: cat == null
@@ -331,7 +384,7 @@ class _VodScreenState extends State<VodScreen> with RebuildWhenVisible {
                       children: [
                         if (wide) SizedBox(width: 260, child: _categories(cat, _setCategory)),
                         if (wide) const VerticalDivider(width: 1),
-                        Expanded(child: _results(cat)),
+                        Expanded(child: _results(cat, chips: !wide)),
                       ],
                     ),
             ),
@@ -369,11 +422,26 @@ class _VodScreenState extends State<VodScreen> with RebuildWhenVisible {
     );
   }
 
-  Widget _results(VodCatalog cat) {
+  Widget _results(VodCatalog cat, {required bool chips}) {
+    final personal = chips ? _personalLists(cat) : const <int>[];
     final heading = _query.isEmpty ? _nameOf(cat, _category) : '${_items.length} found';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (personal.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Wrap(spacing: 8, children: [
+              for (final c in personal)
+                ChoiceChip(
+                  avatar: Icon(c == _continue ? Icons.play_circle_outline : Icons.star, size: 18),
+                  showCheckmark: false,
+                  label: Text(_nameOf(cat, c)),
+                  selected: _query.isEmpty && c == _category,
+                  onSelected: (_) => _setCategory(_query.isEmpty && c == _category ? _recent : c),
+                ),
+            ]),
+          ),
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
           child: Row(children: [
@@ -411,6 +479,7 @@ class _VodScreenState extends State<VodScreen> with RebuildWhenVisible {
                   itemBuilder: (_, i) => PosterCard(
                     key: ValueKey(_items[i].id),
                     item: _items[i],
+                    entry: _query.isEmpty ? _entries[_items[i]] : null,
                     focusNode: i == 0 ? _first : null,
                     onTap: () => _open(_items[i]),
                   ),
@@ -422,14 +491,19 @@ class _VodScreenState extends State<VodScreen> with RebuildWhenVisible {
 }
 
 class PosterCard extends StatelessWidget {
-  const PosterCard({super.key, required this.item, required this.onTap, this.focusNode});
+  const PosterCard({super.key, required this.item, required this.onTap, this.focusNode, this.entry});
   final VodItem item;
+
+  /// In Continue watching: what is next.
+  final ContinueEntry? entry;
   final VoidCallback onTap;
   final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context);
+    final history = WatchHistory.instance;
+    final mark = entry?.mark ?? (item.kind == VodKind.movie ? history.movie(item) : null);
     return InkWell(
       focusNode: focusNode,
       borderRadius: BorderRadius.circular(8),
@@ -454,19 +528,47 @@ class PosterCard extends StatelessWidget {
                         child: Text(badge, style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
                       ),
                     ),
+                  if (history.isFavorite(item)) const Positioned(top: 4, left: 4, child: _Badge(Icons.star, Colors.amber, 'Favorite')),
+                  if (mark != null && mark.started)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: LinearProgressIndicator(value: mark.fraction, minHeight: 4, backgroundColor: Colors.black54),
+                    )
+                  else if (mark != null && mark.done && entry == null)
+                    const Positioned(bottom: 4, right: 4, child: _Badge(Icons.check, Colors.white, 'Watched')),
                 ]),
               ),
             ),
             const SizedBox(height: 4),
             SizedBox(
               height: Device.isTv ? 36 : 34,
-              child: Text(item.title, style: t.textTheme.bodySmall, maxLines: 2, overflow: TextOverflow.ellipsis),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Flexible(child: Text(item.title, style: t.textTheme.bodySmall, maxLines: entry == null ? 2 : 1, overflow: TextOverflow.ellipsis)),
+                if (entry case final e?)
+                  Text(e.caption, style: t.textTheme.bodySmall?.copyWith(color: t.colorScheme.primary), maxLines: 1, overflow: TextOverflow.ellipsis),
+              ]),
             ),
           ],
         ),
       ),
     );
   }
+}
+
+class _Badge extends StatelessWidget {
+  const _Badge(this.icon, this.color, this.label);
+  final IconData icon;
+  final Color color;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.all(2),
+        decoration: BoxDecoration(color: Colors.black87, borderRadius: BorderRadius.circular(4)),
+        child: Icon(icon, size: 16, color: color, semanticLabel: label),
+      );
 }
 
 /// A poster fetched through the VPN gateway, or a placeholder.

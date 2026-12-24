@@ -133,6 +133,16 @@ func GenresPublishJSON(genres string) string {
 	})
 }
 
+// WatchedPullJSON returns the PC's watch history, as GenresPullJSON.
+func WatchedPullJSON(req string) string { return pullSharedJSON(req, PullWatched) }
+
+func WatchedPublishJSON(doc string) string {
+	if !json.Valid([]byte(doc)) {
+		return `{"error":"invalid watch history"}`
+	}
+	return withServer(func(s *Server) string { s.PublishWatched([]byte(doc)); return `{"ok":true}` })
+}
+
 func pullSharedJSON(req string, pull func(context.Context, PullRequest) ([]byte, int64, error)) string {
 	var r PullRequest
 	if err := json.Unmarshal([]byte(req), &r); err != nil {

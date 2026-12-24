@@ -15,6 +15,7 @@ import 'package:private_iptv/core/vod_genres.dart';
 import 'package:private_iptv/core/vod_library.dart';
 import 'package:private_iptv/core/vod_versions.dart';
 import 'package:private_iptv/core/vpn_core.dart';
+import 'package:private_iptv/core/watch_history.dart';
 import 'package:private_iptv/ui/home_screen.dart';
 import 'package:private_iptv/ui/vod_details_screen.dart';
 import 'package:private_iptv/ui/vod_screen.dart';
@@ -46,6 +47,7 @@ void main() {
     app.gateway = const Gateway(1, 't');
     app.playlist = Playlist([Channel(index: 0, name: 'CNN', url: 'http://p/1.ts', group: 'News')]);
     lib.clear();
+    WatchHistory.instance.clear();
     lib.saveLanguages = saved.add; // never the real file
     lib.downloadCatalog = (k, _) async {
       downloads.add(k);
@@ -76,6 +78,7 @@ void main() {
       ..gateway = null
       ..playlist = null;
     Device.isTv = false;
+    WatchHistory.instance.clear();
   });
 
   void size(WidgetTester t, double w, double h) {
@@ -481,6 +484,117 @@ void main() {
       expect(t.takeException(), isNull);
     });
   }
+
+  bool focused(Finder f) {
+    final c = FocusManager.instance.primaryFocus?.context;
+    return c != null && find.ancestor(of: find.byWidget(c.widget), matching: f).evaluate().isNotEmpty;
+  }
+
+  testWidgets('phone: a favorite and a started movie get their own lists, and leave them', (t) async {
+    size(t, 390, 900);
+    final h = WatchHistory.instance;
+    await home(t);
+    await t.tap(find.text('Movies'));
+    await t.pumpAndSettle();
+    expect(find.text('Favorites'), findsNothing);
+    await t.tap(find.text('Film 3'));
+    await t.pumpAndSettle();
+    expect(find.text('Play'), findsOneWidget);
+    await t.tap(find.text('Add to favorites'));
+    h.recorder(lib.catalog(VodKind.movie)!.items[3]).update(const Duration(minutes: 42), const Duration(minutes: 100), settle: true);
+    await t.pumpAndSettle();
+    expect(find.text('In favorites'), findsOneWidget);
+    expect(find.text('Resume at 42:00'), findsOneWidget);
+    expect(find.text('Start over'), findsOneWidget);
+    Navigator.of(t.element(find.byType(VodDetailsScreen))).pop();
+    await t.pumpAndSettle();
+    expect(find.byIcon(Icons.star), findsNWidgets(2)); // the list's button and the poster
+    await t.tap(find.text('Favorites'));
+    await t.pumpAndSettle();
+    expect(find.byType(PosterCard), findsOneWidget);
+    await t.tap(find.text('Continue watching').first);
+    await t.pumpAndSettle();
+    expect(find.text('58 min left'), findsOneWidget);
+    await t.tap(find.text('Film 3'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Remove from Continue watching'));
+    await t.pumpAndSettle();
+    Navigator.of(t.element(find.byType(VodDetailsScreen))).pop();
+    await t.pumpAndSettle();
+    expect(find.text('Continue watching'), findsNothing);
+    expect(find.text('Recently added'), findsOneWidget);
+    expect(find.text('Film 0'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('TV: the remote starts on the episode that is next, and can mark one as watched', (t) async {
+    Device.isTv = true;
+    size(t, 960, 540);
+    final h = WatchHistory.instance;
+    await home(t);
+    await t.tap(find.text('TV Shows'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Show 0'));
+    await t.pumpAndSettle();
+    expect(find.text('Play S1 E1'), findsOneWidget);
+    expect(focused(find.byKey(const ValueKey('play'))), isTrue);
+    for (var i = 0; i < 6 && !focused(find.byType(ListTile)); i++) {
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await t.pumpAndSettle();
+    }
+    expect(focused(find.byType(ListTile)), isTrue);
+    for (var i = 0; i < 3 && !focused(find.byTooltip('Mark as watched')); i++) {
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await t.pumpAndSettle();
+    }
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await t.pumpAndSettle();
+    final show = lib.catalog(VodKind.series)!.items[0];
+    expect(h.episode(show, 1, 1)!.done, isTrue);
+    expect(find.text('Play S2 E1'), findsOneWidget);
+    Navigator.of(t.element(find.byType(VodDetailsScreen))).pop();
+    await t.pumpAndSettle();
+    await t.tap(find.text('Continue watching'));
+    await t.pumpAndSettle();
+    expect(find.text('S2 E1 · Next episode'), findsOneWidget);
+    await t.tap(find.text('Show 0'));
+    await t.pumpAndSettle();
+    expect(find.text('Return'), findsOneWidget, reason: 'opens at season 2');
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('TV: coming back to Continue watching, the remote is on a poster', (t) async {
+    Device.isTv = true;
+    size(t, 960, 540);
+    final h = WatchHistory.instance;
+    await home(t);
+    await t.tap(find.text('Movies'));
+    await t.pumpAndSettle();
+    final items = lib.catalog(VodKind.movie)!.items;
+    void watch(int i) => h.recorder(items[i]).update(const Duration(minutes: 42), const Duration(minutes: 100), settle: true);
+    for (var i = 0; i < 3; i++) {
+      watch(i);
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 3)));
+    }
+    await t.pumpAndSettle();
+    await t.tap(find.text('Continue watching'));
+    await t.pumpAndSettle();
+    List<String> order() => [for (final e in find.byType(PosterCard).evaluate()) (e.widget as PosterCard).item.title];
+    expect(order(), ['Film 2', 'Film 1', 'Film 0']);
+    for (var i = 0; i < 8 && !focused(find.byKey(const ValueKey('0'))); i++) {
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await t.pumpAndSettle();
+    }
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await t.pumpAndSettle();
+    expect(find.byType(VodDetailsScreen), findsOneWidget);
+    h.recorder(items[0]).update(const Duration(minutes: 50), const Duration(minutes: 100), settle: true);
+    Navigator.of(t.element(find.byType(VodDetailsScreen))).pop();
+    await t.pumpAndSettle();
+    expect(order(), ['Film 0', 'Film 2', 'Film 1']);
+    expect(focused(find.byType(PosterCard)), isTrue);
+    expect(t.takeException(), isNull);
+  });
 
   testWidgets('restricted profiles get Live TV only, also when switched while a title is open', (t) async {
     size(t, 390, 800);

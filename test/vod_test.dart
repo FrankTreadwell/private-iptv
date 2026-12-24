@@ -7,6 +7,20 @@ import 'package:private_iptv/core/xtream.dart';
 import 'package:private_iptv/ui/vod_player.dart';
 
 void main() {
+  test('episode titles without the show and the number', () {
+    String title(String t) => VodDetails.series(jsonEncode({
+          'episodes': {
+            '1': [
+              {'id': 1, 'episode_num': 7, 'title': t}
+            ]
+          }
+        })).seasons[1]!.single.title;
+    expect(title('P+ - Frasier (2023) - S01E01 - The Good Father'), 'The Good Father');
+    expect(title('EN - Lost - S01E07'), 'Episode 7');
+    expect(title('Pilot'), 'Pilot');
+    expect(title('Apollo - S.O.S.'), 'Apollo - S.O.S.');
+  });
+
   VodCatalog catalog(List<List<Object>> items) => VodCatalog.decode(
       VodKind.movie,
       jsonEncode({

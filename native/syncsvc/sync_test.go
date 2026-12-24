@@ -276,6 +276,40 @@ func TestGenreSharing(t *testing.T) {
 	}
 }
 
+func TestWatchedSharing(t *testing.T) {
+	s, _ := NewServer(ServerState{})
+	if err := s.Start(0); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop()
+	ctx := context.Background()
+	pr := PullRequest{Addr: "127.0.0.1:" + strconv.Itoa(s.port), Priv: newKey(t)}
+	r, _ := Pull(ctx, pr)
+	s.Decide(s.Status()["devices"].([]Device)[0].Pub, true)
+	pr.PinnedPub = r.ServerPub
+	if g, _, err := PullWatched(ctx, pr); g != nil || err != nil {
+		t.Fatalf("expected none: %q %v", g, err)
+	}
+	doc := `{"v":1,"profiles":{"main":{"f|m||t949":[5,1]}}}`
+	s.PublishWatched([]byte(doc))
+	r, _ = Pull(ctx, pr)
+	if g, ver, err := PullWatched(ctx, pr); string(g) != doc || err != nil || ver == 0 || ver != r.WatchVer {
+		t.Fatalf("%q %d %v %+v", g, ver, err, r)
+	}
+	s.PublishWatched([]byte(doc))
+	if r2, _ := Pull(ctx, pr); r2.Version != r.Version {
+		t.Fatal("the same again must not wake devices")
+	}
+	s.PublishWatched([]byte(`{"v":1,"profiles":{}}`))
+	if r2, _ := Pull(ctx, pr); r2.WatchVer <= r.WatchVer || r2.Version <= r.Version {
+		t.Fatalf("%+v", r2)
+	}
+	pr.Priv = newKey(t)
+	if g, _, err := PullWatched(ctx, pr); err == nil || g != nil {
+		t.Fatal("a stranger got the history")
+	}
+}
+
 func TestPublishEPGIgnoresErrors(t *testing.T) {
 	srvMu.Lock()
 	old := srv

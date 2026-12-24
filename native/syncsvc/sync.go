@@ -105,6 +105,7 @@ type Server struct {
 	snaps    map[string]*snapshot // by device pub; memory only
 	epg      shared               // the finished guide
 	genres   *genreStore          // from TMDB; nil = none yet
+	watched  watchedDoc           // see watched.go
 	changed  chan struct{}
 	httpSrv  *http.Server
 	udp      *net.UDPConn
@@ -130,6 +131,7 @@ type pullResp struct {
 	Version   int64  `json:"version,omitempty"`
 	EpgVer    int64  `json:"epgVersion,omitempty"` // fetch /v1/epg when this changes
 	GenresVer int64  `json:"genresVersion,omitempty"`
+	WatchVer  int64  `json:"watchedVersion,omitempty"`
 	ServerPub string `json:"serverPub"`
 	Nonce     string `json:"nonce,omitempty"`
 	Box       string `json:"box,omitempty"`
@@ -175,6 +177,7 @@ func (s *Server) Start(port int) error {
 	mux.HandleFunc("/v1/pull", s.handlePull)
 	mux.HandleFunc("/v1/epg", s.handleEPG)
 	mux.HandleFunc("/v1/genres", s.handleGenres)
+	mux.HandleFunc("/v1/watched", s.handleWatched)
 	s.httpSrv = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go s.httpSrv.Serve(ln)
 	if u, err := net.ListenUDP("udp4", &net.UDPAddr{Port: DiscoveryPort}); err == nil {
@@ -312,7 +315,7 @@ func (s *Server) handlePull(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.mu.Lock()
-	payload, ver, epgVer, genresVer := s.payload, s.version, s.epg.ver, int64(0)
+	payload, ver, epgVer, watchVer, genresVer := s.payload, s.version, s.epg.ver, s.watched.ver, int64(0)
 	if s.genres != nil {
 		genresVer = s.genres.ver
 	}
@@ -331,7 +334,7 @@ func (s *Server) handlePull(w http.ResponseWriter, r *http.Request) {
 	rand.Read(nonce)
 	ad := []byte(strconv.FormatInt(ver, 10))
 	writeJSON(w, http.StatusOK, pullResp{
-		Status: "ok", Version: ver, EpgVer: epgVer, GenresVer: genresVer, ServerPub: b64.EncodeToString(s.pub),
+		Status: "ok", Version: ver, EpgVer: epgVer, GenresVer: genresVer, WatchVer: watchVer, ServerPub: b64.EncodeToString(s.pub),
 		Nonce: b64.EncodeToString(nonce), Box: b64.EncodeToString(aead.Seal(nil, nonce, payload, ad)),
 	})
 }
@@ -495,6 +498,7 @@ type PullResult struct {
 	Version   int64           `json:"version,omitempty"`
 	EpgVer    int64           `json:"epgVersion,omitempty"`
 	GenresVer int64           `json:"genresVersion,omitempty"`
+	WatchVer  int64           `json:"watchedVersion,omitempty"`
 	ServerPub string          `json:"serverPub,omitempty"`
 	Payload   json.RawMessage `json:"payload,omitempty"`
 }
@@ -568,7 +572,7 @@ func Pull(ctx context.Context, pr PullRequest) (*PullResult, error) {
 	if !json.Valid(plain) {
 		return nil, errors.New("PC sent invalid settings")
 	}
-	out.Version, out.EpgVer, out.GenresVer, out.Payload = r.Version, r.EpgVer, r.GenresVer, plain
+	out.Version, out.EpgVer, out.GenresVer, out.WatchVer, out.Payload = r.Version, r.EpgVer, r.GenresVer, r.WatchVer, plain
 	return out, nil
 }
 

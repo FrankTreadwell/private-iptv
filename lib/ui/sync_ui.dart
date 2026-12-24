@@ -4,6 +4,7 @@ import '../core/app_controller.dart';
 import '../core/epg.dart' show hhmm;
 import '../core/settings_store.dart';
 import '../core/sync_controller.dart';
+import '../core/watch_history.dart';
 
 /// Root navigator, so the PC can prompt for phone approval on any screen.
 final rootNavigatorKey = GlobalKey<NavigatorState>();
@@ -180,15 +181,19 @@ class SaveErrorBanner extends StatelessWidget {
   const SaveErrorBanner({super.key});
 
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder<String?>(
-        valueListenable: SettingsStore.saveError,
+  Widget build(BuildContext context) => Column(mainAxisSize: MainAxisSize.min, children: [
+        for (final e in [SettingsStore.saveError, WatchHistory.instance.saveError]) _banner(e),
+      ]);
+
+  Widget _banner(ValueNotifier<String?> error) => ValueListenableBuilder<String?>(
+        valueListenable: error,
         builder: (context, err, _) => err == null
             ? const SizedBox.shrink()
             : MaterialBanner(
                 backgroundColor: Theme.of(context).colorScheme.errorContainer,
                 leading: const Icon(Icons.save_outlined),
                 content: Text('$err\nChanges are kept while the app is open; they will be saved on the next change.'),
-                actions: [TextButton(onPressed: () => SettingsStore.saveError.value = null, child: const Text('Dismiss'))],
+                actions: [TextButton(onPressed: () => error.value = null, child: const Text('Dismiss'))],
               ),
       );
 }

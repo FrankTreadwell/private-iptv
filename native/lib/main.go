@@ -57,6 +57,21 @@ func SyncPullGenres(req *C.char) *C.char {
 	return C.CString(syncsvc.GenresPullJSON(C.GoString(req)))
 }
 
+// SyncPublishWatched offers what was watched, and the favorite movies and
+// shows, to paired devices (PC side).
+//
+//export SyncPublishWatched
+func SyncPublishWatched(doc *C.char) *C.char {
+	return C.CString(syncsvc.WatchedPublishJSON(C.GoString(doc)))
+}
+
+// SyncPullWatched fetches that from the paired PC. Blocking.
+//
+//export SyncPullWatched
+func SyncPullWatched(req *C.char) *C.char {
+	return C.CString(syncsvc.WatchedPullJSON(C.GoString(req)))
+}
+
 // PiaGuideChannels lists the channels offered by one guide URL. Blocking.
 //
 //export PiaGuideChannels

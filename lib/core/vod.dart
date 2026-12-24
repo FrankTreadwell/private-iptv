@@ -107,6 +107,13 @@ class VodItem {
   /// [title] prepared for searching (see [foldTitle]).
   final String searchKey;
 
+  /// What it goes by in WatchHistory, the best first: its TMDB number, or its
+  /// title and year. Italian copies, which are an entry of their own, too.
+  late final List<String> watchKeys = () {
+    final start = '${kind == VodKind.movie ? 'm' : 's'}|${quality?.language ?? ''}|';
+    return [if (tmdb > 0) '${start}t$tmdb', '$start${versions.isEmpty ? searchKey : foldTitle(title)}|$year'];
+  }();
+
   VodItem inCategories(List<int> categories) => _copy(categories, genres);
   VodItem withGenres(int genres) => _copy(categories, genres);
 
@@ -194,6 +201,17 @@ class VodCatalog {
   late final List<VodItem> recent;
 
   List<VodItem> inCategory(int c) => _byCategory[c] ?? const [];
+
+  /// Every title by its [VodItem.watchKeys].
+  late final Map<String, VodItem> byWatchKey = () {
+    final out = <String, VodItem>{};
+    for (final it in items) {
+      for (final k in it.watchKeys) {
+        out.putIfAbsent(k, () => it);
+      }
+    }
+    return out;
+  }();
 
   /// Decodes what the Go core returns (native/vpn/vod.go). Run it in an
   /// isolate: there can be 50,000+ titles.
@@ -296,6 +314,11 @@ class VodEpisode {
   final Duration? duration;
 
   String get code => 'S$season E$number';
+
+  /// The next of [all] (seasons in order, specials last) in or after this
+  /// season. Nothing leads to the specials or from them to a season.
+  static VodEpisode? after(List<VodEpisode> all, int season, int number) =>
+      all.where((e) => e.season == season ? e.number > number : season != 0 && e.season > season).firstOrNull;
 }
 
 class VodDetails {
@@ -396,6 +419,10 @@ class VodDetails {
     return _from(_m(j['info']), ext: _s(_m(j['movie_data'])['container_extension']));
   }
 
+  /// "P+ - Frasier (2023) - S01E01 - The Good Father": all but the last part
+  /// is on the screen already.
+  static final _showAndCode = RegExp(r'^.*\bS\d{1,3} ?E\d{1,4}\b[\s:.–-]*', caseSensitive: false);
+
   /// get_series_info. Episodes come as {"1": [...]} or as a list of lists.
   static VodDetails series(String body) {
     final j = _decode(body);
@@ -410,7 +437,7 @@ class VodDetails {
         final season = int.tryParse(key) ?? int.tryParse(_s(e['season'])) ?? 1;
         final list = seasons[season] ??= [];
         final n = int.tryParse(_s(e['episode_num'])) ?? list.length + 1;
-        final title = _s(e['title']);
+        final title = _s(e['title']).replaceFirst(_showAndCode, '');
         list.add(VodEpisode(
           id: _s(e['id']),
           season: season,
@@ -432,20 +459,52 @@ class VodDetails {
 
 /// Something the on-demand player can open. Holds ids, not a URL.
 class VodPlayable {
-  const VodPlayable({required this.kind, required this.id, required this.ext, required this.title, this.subtitle = '', this.original = ''});
+  const VodPlayable(
+      {required this.kind,
+      required this.id,
+      required this.ext,
+      required this.title,
+      this.subtitle = '',
+      this.original = '',
+      this.item,
+      this.episode,
+      this.start,
+      this.episodes});
 
   /// [copy] is one of [m]'s versions.
-  factory VodPlayable.movie(VodItem m, String ext, {VodItem? copy, String original = ''}) =>
-      VodPlayable(kind: VodKind.movie, id: (copy ?? m).id, ext: ext, title: m.title, subtitle: m.year > 0 ? '${m.year}' : '', original: original);
+  factory VodPlayable.movie(VodItem m, String ext, {VodItem? copy, String original = '', Duration? start}) => VodPlayable(
+      kind: VodKind.movie, id: (copy ?? m).id, ext: ext, title: m.title, subtitle: m.year > 0 ? '${m.year}' : '', original: original, //
+      item: m, start: start);
 
-  factory VodPlayable.episode(VodItem show, VodEpisode e, {String original = ''}) =>
-      VodPlayable(kind: VodKind.series, id: e.id, ext: e.ext, title: show.title, subtitle: '${e.code} · ${e.title}', original: original);
+  /// [episodes]: all there are, in order. Asked again each time, because they
+  /// may still be loading.
+  factory VodPlayable.episode(VodItem show, VodEpisode e, {String original = '', Duration? start, List<VodEpisode> Function()? episodes}) => VodPlayable(
+      kind: VodKind.series, id: e.id, ext: e.ext, title: show.title, subtitle: '${e.code} · ${e.title}', original: original, //
+      item: show, episode: e, start: start, episodes: episodes);
 
   final VodKind kind;
   final String id, ext, title, subtitle;
 
   /// Its original language ("ja"), empty if unknown.
   final String original;
+
+  /// The movie or show, and which episode of it: to note how far it was watched.
+  final VodItem? item;
+  final VodEpisode? episode;
+
+  /// Where to start, null = the beginning.
+  final Duration? start;
+  final List<VodEpisode> Function()? episodes;
+
+  VodEpisode? get nextEpisode {
+    final e = episode;
+    return e == null ? null : VodEpisode.after(episodes?.call() ?? const [], e.season, e.number);
+  }
+
+  VodPlayable? next({Duration? start}) => switch (nextEpisode) {
+        final e? => VodPlayable.episode(item!, e, original: original, start: start, episodes: episodes),
+        _ => null,
+      };
 
   /// The same for all episodes of a show.
   String get choiceKey => '${kind.name} $title';

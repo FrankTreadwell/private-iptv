@@ -10,6 +10,7 @@ import 'device.dart';
 import 'settings_store.dart';
 import 'tmdb.dart';
 import 'vpn_core.dart';
+import 'watch_history.dart';
 
 /// A phone that asked the PC for settings.
 class SyncDevice {
@@ -103,6 +104,11 @@ class PcSyncServer extends ChangeNotifier {
     SettingsStore.onSaved = publish;
     TmdbGenres.instance.publishTo(SyncCore.publishGenres);
     unawaited(TmdbGenres.instance.load());
+    final watched = WatchHistory.instance;
+    void offer() => SyncCore.publishWatched(watched.encode());
+    watched.attach(offer, device: false);
+    // Even if it's empty: devices then send what they have.
+    unawaited(watched.load().then((_) => offer()));
     _apply(r);
     _timer = Timer.periodic(const Duration(seconds: 2), (_) => refresh());
   }
@@ -118,14 +124,17 @@ class PcSyncServer extends ChangeNotifier {
 
   /// Favorite changes devices made for their profile travel in their latest
   /// snapshot until the PC acknowledges them (Settings.appliedFavOps).
-  void _takeFavOps(Map<String, dynamic> snaps) {
+  /// What was watched there comes the same way.
+  void _takeChanges(Map<String, dynamic> snaps) {
     final ops = <FavOp>[];
     for (final d in devices) {
       if (!d.approved) continue;
       try {
         final last = (snaps[d.pub] as Map?)?['last'] as String? ?? '';
         if (last.isEmpty) continue;
-        ops.addAll(FavOp.decodeAll((jsonDecode(last) as Map)['fav_ops']));
+        final snap = jsonDecode(last) as Map;
+        ops.addAll(FavOp.decodeAll(snap['fav_ops']));
+        unawaited(WatchHistory.instance.mergeFromDevice(snap['watched']));
       } catch (_) {}
     }
     final fresh = ops.where((op) => !app.settings.appliedFavOps.contains(op.id)).toList();
@@ -139,7 +148,7 @@ class PcSyncServer extends ChangeNotifier {
     addrs = [for (final a in (st['addrs'] as List? ?? const [])) '$a'];
     devices = [for (final d in (st['devices'] as List? ?? const [])) SyncDevice.fromJson(d as Map<String, dynamic>)];
     final snaps = st['snapshots'] as Map<String, dynamic>? ?? const {};
-    _takeFavOps(snaps);
+    _takeChanges(snaps);
     restoreOptions = {
       for (final d in devices)
         if (_optionsFrom(snaps[d.pub]) case final o when o.isNotEmpty) d.pub: o,
@@ -199,6 +208,7 @@ class PhoneSyncClient extends ChangeNotifier {
     if (_running) return;
     _running = true;
     _loadState();
+    WatchHistory.instance.attach(pushNow, device: true);
     unawaited(_loop());
   }
 
@@ -293,6 +303,7 @@ class PhoneSyncClient extends ChangeNotifier {
   }
 
   Future<void> _loop() async {
+    await WatchHistory.instance.load(); // its changes go along with every pull
     var fails = 0;
     while (!_stopped) {
       if (_addr.isEmpty) {
@@ -372,6 +383,8 @@ class PhoneSyncClient extends ChangeNotifier {
           if (ev != 0 && ev != _epgVer) unawaited(_fetchEpg(ev));
           final gv = (r['genresVersion'] as num?)?.toInt() ?? 0;
           if (gv != 0) unawaited(_fetchGenres(gv));
+          final wv = (r['watchedVersion'] as num?)?.toInt() ?? 0;
+          if (wv != 0 && wv != _watchedVer) unawaited(_fetchWatched(wv));
         default:
           await Future<void>.delayed(const Duration(seconds: 5));
       }
@@ -385,11 +398,13 @@ class PhoneSyncClient extends ChangeNotifier {
       if (s.backupPayload.isNotEmpty) backup = jsonDecode(s.backupPayload);
     } catch (_) {}
     final ops = [for (final op in s.pendingFavOps) op.toJson()];
-    if (!s.complete && backup == null && ops.isEmpty) return '';
+    final watched = WatchHistory.instance.pending;
+    if (!s.complete && backup == null && ops.isEmpty && watched == null) return '';
     return jsonEncode({
       'current': s.complete ? s.toSyncPayload() : null,
       'backup': backup,
       if (ops.isNotEmpty) 'fav_ops': ops,
+      if (watched != null) 'watched': watched,
     });
   }
 
@@ -416,6 +431,25 @@ class PhoneSyncClient extends ChangeNotifier {
       // Retried on the next sync answer (at most ~25 s later).
     } finally {
       _epgFetching = false;
+    }
+  }
+
+  int _watchedVer = 0;
+  bool _watchedFetching = false;
+
+  /// What was watched on all devices, as the PC put it together.
+  Future<void> _fetchWatched(int version) async {
+    if (_watchedFetching) return;
+    _watchedFetching = true;
+    try {
+      final w = await SyncCore.pullWatched({'addr': _addr, 'priv': _priv, 'pinnedPub': _serverPub});
+      if (w == null) return;
+      await WatchHistory.instance.receive(w);
+      _watchedVer = version;
+    } catch (_) {
+      // Retried on the next sync answer, like the guide.
+    } finally {
+      _watchedFetching = false;
     }
   }
 

@@ -178,14 +178,23 @@ class VodPlayer {
     if (gw == null || !app.vpnUp) throw StateError('VPN is not connected');
     if (x == null) throw StateError('The playlist has no on-demand titles.');
     final url = gw.stream(what.kind == VodKind.movie ? x.movieUrl(what.id, what.ext) : x.episodeUrl(what.id, what.ext));
-    final start = at ?? (identical(what, _last) ? _position : Duration.zero);
+    final same = identical(what, _last);
+    final start = at ?? (same ? _position : what.start ?? Duration.zero);
     final opens = ++_opens;
     _last = what;
+    if (!same) _open = null; // the previous title's position isn't this one's
     _position = start;
     failure.value = null;
     finished.value = false;
     await ready;
     if (_disposed || opens != _opens) return;
+    if (!same && player.state.playlist.medias.isNotEmpty) {
+      // The next episode: let the provider see the previous stream end first,
+      // or it may count both against the account's connections.
+      await player.stop();
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      if (_disposed || opens != _opens) return;
+    }
     if (LivePlayer.hidden) {
       _resumeOnShow = true;
       return;

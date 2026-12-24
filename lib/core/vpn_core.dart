@@ -42,6 +42,8 @@ class _Native {
         syncPullEpg = l.lookupFunction<_StrOneArgC, _StrOneArgC>('SyncPullEpg'),
         syncPublishGenres = l.lookupFunction<_StrOneArgC, _StrOneArgC>('SyncPublishGenres'),
         syncPullGenres = l.lookupFunction<_StrOneArgC, _StrOneArgC>('SyncPullGenres'),
+        syncPublishWatched = l.lookupFunction<_StrOneArgC, _StrOneArgC>('SyncPublishWatched'),
+        syncPullWatched = l.lookupFunction<_StrOneArgC, _StrOneArgC>('SyncPullWatched'),
         _free = l.lookupFunction<_FreeC, _FreeD>('PiaFree');
 
   final _StrNoArgC regions;
@@ -52,6 +54,7 @@ class _Native {
   final _StrOneArgC guideChannels;
   final _StrOneArgC vodCatalog;
   final _StrOneArgC syncServerStart, syncServerPublish, syncServerDecide, syncDiscover, syncPull, syncPullEpg, syncPublishGenres, syncPullGenres;
+  final _StrOneArgC syncPublishWatched, syncPullWatched;
   final _StrNoArgC syncServerStatus;
   final _FreeD _free;
 
@@ -247,15 +250,23 @@ class SyncCore {
 
   /// What changed in it since 'since' in [req]. Null when the PC has none;
   /// throws on failure.
-  static Future<String?> pullGenres(Map<String, Object?> req) {
+  static Future<String?> pullGenres(Map<String, Object?> req) => _pullText(req, (n) => n.syncPullGenres);
+
+  /// PC: offers what was watched (see WatchHistory) to devices.
+  static Map<String, dynamic> publishWatched(String json) => _call1(_Native.instance.syncPublishWatched, json);
+
+  /// The PC's. Null when it has none (an older app); throws on failure.
+  static Future<String?> pullWatched(Map<String, Object?> req) => _pullText(req, (n) => n.syncPullWatched);
+
+  static Future<String?> _pullText(Map<String, Object?> req, Pointer<Utf8> Function(Pointer<Utf8>) Function(_Native) call) {
     final arg = jsonEncode(req);
     return Isolate.run(() {
       final n = _Native.instance;
       final p = arg.toNativeUtf8();
       try {
-        final raw = n.take(n.syncPullGenres(p));
+        final raw = n.take(call(n)(p));
         if (raw == '{"none":true}') return null;
-        if (raw.startsWith('{"error"')) throw Exception('genres from PC failed');
+        if (raw.startsWith('{"error"')) throw Exception('the PC did not answer');
         return raw;
       } finally {
         malloc.free(p);
