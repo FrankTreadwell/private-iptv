@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../core/app_controller.dart';
 import '../core/device.dart';
@@ -43,10 +44,14 @@ class _VodScreenState extends State<VodScreen> with RebuildWhenVisible {
   final _search = TextEditingController();
   final _searchFocus = FocusNode(debugLabel: 'vod search');
   final _first = FocusNode(debugLabel: 'first poster');
+  final _sortButton = FocusNode(debugLabel: 'sort');
+  final _updates = FocusNode(debugLabel: 'show updates');
+  final _grid = FocusNode(debugLabel: 'posters', canRequestFocus: false, skipTraversal: true);
   final _scroll = ScrollController();
   Timer? _debounce;
   String _query = '';
   int _category = _recent;
+  VodSort _sort = VodSort.released;
   VodCatalog? _shownFrom;
   List<VodItem> _items = const [];
 
@@ -73,19 +78,38 @@ class _VodScreenState extends State<VodScreen> with RebuildWhenVisible {
     _search.dispose();
     _searchFocus.dispose();
     _first.dispose();
+    _sortButton.dispose();
+    _updates.dispose();
+    _grid.dispose();
     _scroll.dispose();
     super.dispose();
   }
 
   void _ensure() {
-    if (mounted && widget.active && app.vpnUp && !app.busy) unawaited(lib.ensure(widget.kind));
+    if (mounted && widget.active) unawaited(lib.ensure(widget.kind));
   }
 
   void _onChange() {
     if (!mounted) return;
-    if (!identical(lib.catalog(widget.kind), _shownFrom)) _refilter();
+    final now = lib.catalog(widget.kind);
+    if (!identical(now, _shownFrom) && (now == null || _shownFrom == null || !_inUse)) _refilter();
     _ensure();
     if (widget.active) rebuild();
+  }
+
+  /// Somebody is among the posters: an updated list would move them. It shows
+  /// with the next category, search or sort, or with the button that offers it.
+  bool get _inUse => !isOnTop || _grid.hasFocus || _scroll.hasClients && _scroll.offset > 0;
+
+  void _showNew() {
+    if (!mounted) return;
+    setState(_refilter);
+    _toTop();
+  }
+
+  Future<void> _reload() async {
+    await lib.reload(widget.kind);
+    _showNew();
   }
 
   /// Search covers all titles, whatever category is selected.
@@ -107,7 +131,36 @@ class _VodScreenState extends State<VodScreen> with RebuildWhenVisible {
     if (_genreOf(_category) case final g? when cat.inGenre(g).isEmpty) _category = _all;
     _items = _query.isNotEmpty
         ? cat.search(_query)
-        : _titles(cat, _category);
+        : _sortable
+            ? _sort.apply(_titles(cat, _category))
+            : cat.recent;
+  }
+
+  /// Recently added has its own order, and a search shows the best matches first.
+  bool get _sortable => _query.isEmpty && _category != _recent;
+
+  Future<void> _pickSort() async {
+    final s = await showDialog<VodSort>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('Sort by'),
+        children: [
+          for (final s in VodSort.values)
+            ListTile(
+              autofocus: s == _sort,
+              leading: Icon(s == _sort ? Icons.radio_button_checked : Icons.radio_button_off),
+              title: Text(s.label),
+              onTap: () => Navigator.pop(ctx, s),
+            ),
+        ],
+      ),
+    );
+    if (s == null || !mounted) return;
+    setState(() {
+      _sort = s;
+      _refilter();
+    });
+    _toTop();
   }
 
   static List<VodItem> _titles(VodCatalog cat, int c) =>
@@ -150,6 +203,19 @@ class _VodScreenState extends State<VodScreen> with RebuildWhenVisible {
     } else {
       _searchFocus.unfocus();
     }
+  }
+
+  /// Remote: Up from the top row goes to the buttons above. They are at the right
+  /// edge, so from most posters Up would skip it and land in the search box.
+  KeyEventResult _onGridKey(FocusNode _, KeyEvent e) {
+    final now = FocusManager.instance.primaryFocus;
+    if (e is! KeyDownEvent || e.logicalKey != LogicalKeyboardKey.arrowUp || now == null || _first.context == null) {
+      return KeyEventResult.ignored;
+    }
+    final button = [_updates, _sortButton].where((n) => n.context != null).firstOrNull;
+    if (button == null || (now.rect.top - _first.rect.top).abs() > 1) return KeyEventResult.ignored;
+    button.requestFocus();
+    return KeyEventResult.handled;
   }
 
   void _onBack() {
@@ -229,7 +295,7 @@ class _VodScreenState extends State<VodScreen> with RebuildWhenVisible {
   Widget build(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
     final wide = width >= 900;
-    final cat = lib.catalog(widget.kind);
+    final cat = _shownFrom;
     final loading = lib.loading(widget.kind);
     return PopScope(
       canPop: !Platform.isAndroid,
@@ -250,7 +316,7 @@ class _VodScreenState extends State<VodScreen> with RebuildWhenVisible {
             IconButton(
               tooltip: 'Reload ${widget.kind.noun}',
               icon: const Icon(Icons.refresh),
-              onPressed: app.vpnUp && !app.busy && !loading ? () => lib.reload(widget.kind) : null,
+              onPressed: app.vpnUp && !app.busy && !loading ? _reload : null,
             ),
             Padding(padding: const EdgeInsets.symmetric(horizontal: 8), child: VpnBadge(compact: width < 700)),
           ],
@@ -283,7 +349,9 @@ class _VodScreenState extends State<VodScreen> with RebuildWhenVisible {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (loading) ...[
+            if (lib.reading(widget.kind))
+              const CircularProgressIndicator()
+            else if (loading) ...[
               const CircularProgressIndicator(),
               const SizedBox(height: 16),
               Text('Loading ${widget.kind.noun} through the VPN…\nBig libraries can take a minute.', textAlign: TextAlign.center),
@@ -308,12 +376,31 @@ class _VodScreenState extends State<VodScreen> with RebuildWhenVisible {
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-          child: Text(heading, style: Theme.of(context).textTheme.titleMedium, maxLines: 1, overflow: TextOverflow.ellipsis),
+          child: Row(children: [
+            Expanded(child: Text(heading, style: Theme.of(context).textTheme.titleMedium, maxLines: 1, overflow: TextOverflow.ellipsis)),
+            if (!identical(cat, lib.catalog(widget.kind)))
+              TextButton.icon(
+                  focusNode: _updates,
+                  onPressed: () {
+                    _showNew();
+                    // The button goes away; a remote needs to be somewhere.
+                    if (Device.isTv) WidgetsBinding.instance.addPostFrameCallback((_) => mounted ? _focusResults() : null);
+                  },
+                  icon: const Icon(Icons.fiber_new, size: 20), label: const Text('Show updates')),
+            if (_sortable)
+              Tooltip(
+                message: 'Sort',
+                child: TextButton.icon(focusNode: _sortButton, onPressed: _pickSort, icon: const Icon(Icons.sort, size: 20), label: Text(_sort.label)),
+              ),
+          ]),
         ),
         Expanded(
           child: _items.isEmpty
               ? Center(child: Text('No ${widget.kind.noun} found'))
-              : GridView.builder(
+              : Focus(
+                  focusNode: _grid,
+                  onKeyEvent: _onGridKey,
+                  child: GridView.builder(
                   controller: _scroll,
                   // Build the next rows early: a remote can only move to what exists.
                   scrollCacheExtent: const ScrollCacheExtent.pixels(600),
@@ -327,7 +414,7 @@ class _VodScreenState extends State<VodScreen> with RebuildWhenVisible {
                     focusNode: i == 0 ? _first : null,
                     onTap: () => _open(_items[i]),
                   ),
-                ),
+                )),
         ),
       ],
     );

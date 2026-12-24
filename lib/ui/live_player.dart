@@ -103,7 +103,9 @@ class LivePlayer {
 
   /// Called once at startup.
   static void init() {
-    AppController.instance.stopStreams = _stopAllForReset;
+    AppController.instance
+      ..stopStreams = _stopAllForReset
+      ..isStreaming = (() => _all.any((p) => p.current != null && !p._resumeOnShow && p.failure.value == null) || VodPlayer.anyOpen);
     if (_android) AppLifecycleListener(onResume: _resumeDeferred);
   }
 

@@ -32,13 +32,13 @@ class _MovieGenresSectionState extends State<MovieGenresSection> {
   }
 
   String get _status {
-    final known = tmdb.known.length, waiting = tmdb.waiting;
-    if (app.settings.tmdbKey.isEmpty) return 'No key yet: movies are sorted by what your provider\'s categories say.';
+    final known = tmdb.known.values.where((m) => m.released != null).length, waiting = tmdb.waiting;
+    if (app.settings.tmdbKey.isEmpty) return 'No key yet: genres, dates and ratings are only what your provider sends.';
     if (waiting > 0) {
       final minutes = (waiting / 600).ceil();
-      return '$known movies looked up, $waiting to go${tmdb.running ? ' (about $minutes min)' : app.vpnUp ? '' : ' (waiting for the VPN)'}.';
+      return '$known titles looked up, $waiting to go${tmdb.running ? ' (about $minutes min)' : app.vpnUp ? '' : ' (waiting for the VPN)'}.';
     }
-    return known == 0 ? 'Open Movies once to start.' : '$known movies looked up. New ones are added when you open Movies.';
+    return known == 0 ? 'Open Movies or TV Shows once to start.' : '$known titles looked up. New ones are added every night at 1:30 AM while this app runs, and when you open Movies or TV Shows.';
   }
 
   @override
@@ -49,10 +49,10 @@ class _MovieGenresSectionState extends State<MovieGenresSection> {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Movie genres', style: theme.textTheme.titleMedium),
+              Text('Genres, dates and ratings', style: theme.textTheme.titleMedium),
               const SizedBox(height: 4),
-              const Text("Your provider doesn't say what genre a movie is. With a free key from themoviedb.org, this PC looks "
-                  'it up through the VPN and shares the result with your phone and TV.'),
+              const Text("Your provider doesn't say what genre a movie is, and often not when it came out. With a free key from "
+                  'themoviedb.org, this PC looks that up through the VPN and shares the result with your phone and TV.'),
               const SizedBox(height: 12),
               TextField(
                 controller: _key,
@@ -91,7 +91,7 @@ class TmdbNotice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Text(
-        'Movie genres from TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB.',
+        'Genres, dates and ratings from TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB.',
         style: Theme.of(context).textTheme.bodySmall,
       );
 }

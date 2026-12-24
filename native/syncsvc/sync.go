@@ -104,7 +104,7 @@ type Server struct {
 	version  int64                // bumps on any change (settings or guide); long-polls compare it
 	snaps    map[string]*snapshot // by device pub; memory only
 	epg      shared               // the finished guide
-	genres   shared               // movie genres
+	genres   *genreStore          // from TMDB; nil = none yet
 	changed  chan struct{}
 	httpSrv  *http.Server
 	udp      *net.UDPConn
@@ -312,7 +312,10 @@ func (s *Server) handlePull(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.mu.Lock()
-	payload, ver, epgVer, genresVer := s.payload, s.version, s.epg.ver, s.genres.ver
+	payload, ver, epgVer, genresVer := s.payload, s.version, s.epg.ver, int64(0)
+	if s.genres != nil {
+		genresVer = s.genres.ver
+	}
 	still := s.devices[req.Pub] != nil && s.devices[req.Pub].Status == "approved" // revoked while waiting?
 	s.mu.Unlock()
 	if !still {
@@ -480,6 +483,9 @@ type PullRequest struct {
 	Wait      bool   `json:"wait"`
 	Name      string `json:"name"`
 	Snapshot  string `json:"snapshot,omitempty"` // device settings JSON, sent sealed to the pinned PC
+	// PullGenres only: the collection and version this device already has.
+	Base  string `json:"base,omitempty"`
+	Since int64  `json:"since,omitempty"`
 }
 
 // PullResult: Status ok carries Payload; pending carries Code to show.

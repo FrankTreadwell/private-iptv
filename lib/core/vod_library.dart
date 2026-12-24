@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 
@@ -10,12 +11,15 @@ import 'epg.dart' show redactUrl;
 import 'tmdb.dart';
 import 'vod.dart';
 import 'vod_genres.dart';
+import 'vod_languages.dart';
+import 'vod_store.dart';
 import 'vpn_core.dart';
 import 'xtream.dart';
 
-/// The provider's movies and shows. Each list is downloaded (through the VPN)
-/// when its section is first opened, kept in memory only, and dropped when the
-/// IPTV login changes.
+/// The provider's movies and shows. When a section is first opened, its list
+/// comes from the file saved last time (see VodStore), and is downloaded again
+/// (through the VPN) in the background if that is old. Without a file, the
+/// section waits for the download.
 class VodLibrary extends ChangeNotifier {
   VodLibrary._() {
     _app.addListener(_onApp);
@@ -36,6 +40,9 @@ class VodLibrary extends ChangeNotifier {
 
   VodCatalog? catalog(VodKind k) => _state[k]!.catalog;
   bool loading(VodKind k) => _state[k]!.loading;
+
+  /// The saved list is being read.
+  bool reading(VodKind k) => _state[k]!.reading;
   String? error(VodKind k) => _state[k]!.error;
 
   /// Whether the active profile gets the Movies and TV Shows sections.
@@ -60,7 +67,7 @@ class VodLibrary extends ChangeNotifier {
     }
   }
 
-  /// The hidden titles aren't kept in memory (a TV has little), so this
+  /// The hidden titles aren't kept (a TV has little memory), so this
   /// downloads the lists again: [k] now, the other when it's opened.
   Future<void> setAllLanguages(bool on, VodKind k) async {
     _allLanguages = on;
@@ -78,15 +85,18 @@ class VodLibrary extends ChangeNotifier {
   /// another one, so screens left open must not play it there.
   String get provider => Xtream.of(_app.settings)?.base ?? '';
 
+  VodListId _idOf(VodKind k, Xtream x) =>
+      VodListId(k, (Uri.tryParse(x.base)?.replace(userInfo: '') ?? '').toString(), allLanguages: allLanguages);
+
   VodCatalog _withTmdb(VodCatalog base) => VodGenres.withTmdb(base, _tmdb.known, allLanguages: allLanguages);
 
-  /// More movie genres are known: sort the movies again.
+  /// More is known from TMDB: sort again.
   void _onTmdb() {
     if (_tmdb.revision == _tmdbRev) return;
     _tmdbRev = _tmdb.revision;
-    final s = _state[VodKind.movie]!;
-    if (s.base == null) return;
-    s.catalog = _withTmdb(s.base!);
+    for (final s in _state.values) {
+      if (s.base != null) s.catalog = _withTmdb(s.base!);
+    }
     notifyListeners();
   }
 
@@ -94,6 +104,8 @@ class VodLibrary extends ChangeNotifier {
     _tmdb.resume();
     final login = _app.settings.playlistFingerprint;
     if (login == _login) return;
+    // The saved list may be another account's: show it, but get this one's.
+    if (_login.isNotEmpty) _savedAreOld = true;
     _login = login;
     _details.clear();
     var had = false;
@@ -104,12 +116,38 @@ class VodLibrary extends ChangeNotifier {
     if (had) notifyListeners();
   }
 
-  /// Loads the list if it's missing or old. Safe to call often.
+  bool _savedAreOld = false;
+
+  /// Loads the list if it's missing or old. Safe to call often. The saved one
+  /// shows even without the VPN.
   Future<void> ensure(VodKind k) async {
+    _onApp();
     final s = _state[k]!;
-    if (s.loading || s.error != null) return; // after a failure: the Try again button
-    if (s.catalog != null && DateTime.now().difference(s.loadedAt!) < _maxAge) return;
+    if (s.reading) return;
+    if (s.catalog == null && !s.triedSaved && available) await _readSaved(k, s);
+    if (s.reading || s.loading || s.error != null || _app.busy) return; // after a failure: the Try again button
+    final now = DateTime.now();
+    if (s.catalog != null && (now.difference(s.loadedAt!) < _maxAge || s.retryAt != null && now.isBefore(s.retryAt!))) return;
     await reload(k);
+  }
+
+  Future<void> _readSaved(VodKind k, _Section s) async {
+    s
+      ..triedSaved = true
+      ..reading = true;
+    final gen = s.gen;
+    notifyListeners();
+    final got = await readSaved(_idOf(k, Xtream.of(_app.settings)!));
+    if (!_tmdb.loaded) await _tmdb.load(); // or everything would move a moment later
+    if (gen != s.gen) return;
+    s.reading = false;
+    if (got != null && s.catalog == null) {
+      s
+        ..base = got.$1
+        ..catalog = _withTmdb(got.$1)
+        ..loadedAt = _savedAreOld ? DateTime.fromMillisecondsSinceEpoch(0) : got.$2;
+    }
+    notifyListeners();
   }
 
   Future<void> reload(VodKind k) async {
@@ -136,15 +174,50 @@ class VodLibrary extends ChangeNotifier {
         ..base = got
         ..catalog = _withTmdb(got)
         ..loadedAt = DateTime.now();
+      s.retryAt = null;
+    } else if (s.catalog != null) {
+      s.retryAt = DateTime.now().add(const Duration(minutes: 30)); // keep showing the one there is
     } else {
       s.error = error;
     }
     notifyListeners();
-    if (got != null && k == VodKind.movie) {
-      // Newest first: that is what people look at.
-      await _tmdb.load(); // or known ones would be asked again
-      final sorted = [for (final it in got.items) if (it.genres != 0 && it.tmdb > 0) it]..sort((a, b) => b.added.compareTo(a.added));
-      _tmdb.want(sorted.map((it) => it.tmdb));
+    if (got != null) await _want(k, got);
+  }
+
+  /// Has TMDB asked about the titles in [got] that are new or due.
+  Future<void> _want(VodKind k, VodCatalog got) async {
+    await _tmdb.load(); // or known ones would be asked again
+    final cats = got.categories;
+    bool shown(VodItem it) => it.genres != 0 || it.categories.any((c) => VodLanguages.isItalian(cats[c]));
+    // Newest first: that is what people look at.
+    final sorted = [for (final it in got.items) if (it.tmdb > 0 && shown(it)) it]..sort((a, b) => b.added.compareTo(a.added));
+    _tmdb.want(sorted.map((it) => k == VodKind.movie ? it.tmdb : -it.tmdb));
+  }
+
+  /// PC, at night (see DailyCheck): downloads the list to find new titles,
+  /// whichever profile is active. It is only kept, in place of the old one,
+  /// if the section has been opened. False if that failed.
+  Future<bool> checkForNew(VodKind k) async {
+    _onApp();
+    final s = _state[k]!;
+    final x = Xtream.of(_app.settings);
+    if (x == null || s.loading || !_app.vpnUp || _app.resetting) return false;
+    final gen = s.gen;
+    try {
+      final got = await downloadCatalog(k, x);
+      if (gen != s.gen) return false; // the login or the languages changed meanwhile
+      if (s.catalog != null) {
+        s
+          ..base = got
+          ..catalog = _withTmdb(got)
+          ..loadedAt = DateTime.now();
+        notifyListeners();
+      }
+      s.triedSaved = false; // there is a file now
+      await _want(k, got);
+      return true;
+    } catch (_) {
+      return false; // tried again later
     }
   }
 
@@ -173,6 +246,7 @@ class VodLibrary extends ChangeNotifier {
   void clear() {
     _details.clear();
     _allLanguages = false;
+    _savedAreOld = false;
     for (final s in _state.values) {
       s.reset();
     }
@@ -182,18 +256,25 @@ class VodLibrary extends ChangeNotifier {
   @visibleForTesting
   Future<VodCatalog> Function(VodKind, Xtream) downloadCatalog = _download;
   @visibleForTesting
+  Future<(VodCatalog, DateTime)?> Function(VodListId) readSaved = _readFile;
+  @visibleForTesting
   void Function(bool all) saveLanguages = (all) => _languagesFile.writeAsStringSync(all ? 'all' : 'filtered');
   @visibleForTesting
   Future<String> Function(String gatewayUrl) fetchText = _fetchText;
 
+  static Future<(VodCatalog, DateTime)?> _readFile(VodListId id) async {
+    final path = VodStore.pathOf(id.kind);
+    return path == null ? null : Isolate.run(() => VodStore.read(path, id));
+  }
+
   static Future<VodCatalog> _download(VodKind k, Xtream x) => VpnCore.vodCatalog(
-      k,
+      instance._idOf(k, x),
       jsonEncode({
         'categories_url': k == VodKind.movie ? x.vodCategoriesUrl : x.seriesCategoriesUrl,
         'items_url': k == VodKind.movie ? x.vodStreamsUrl : x.seriesUrl,
         'id_key': k == VodKind.movie ? 'stream_id' : 'series_id',
       }),
-      allLanguages: instance.allLanguages);
+      savePath: VodStore.pathOf(k));
 
   static Future<String> _fetchText(String url) async => utf8.decode(await AppController.fetchViaVpn(url), allowMalformed: true);
 }
@@ -203,13 +284,15 @@ class _Section {
   VodCatalog? catalog;
   DateTime? loadedAt;
   bool loading = false;
+  bool reading = false, triedSaved = false; // the file
+  DateTime? retryAt; // after a failed update of a list that is there
   String? error;
   int gen = 0; // so an answer for an earlier login is dropped
 
   void reset() {
     base = catalog = null;
-    loadedAt = null;
-    loading = false;
+    loadedAt = retryAt = null;
+    loading = reading = triedSaved = false;
     error = null;
     gen++;
   }

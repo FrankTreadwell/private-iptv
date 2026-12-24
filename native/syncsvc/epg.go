@@ -3,8 +3,8 @@ package syncsvc
 // Guide (EPG) sharing: the PC already downloads and parses the XMLTV guides,
 // so phones/TVs fetch the finished, compact guide from it instead of
 // repeating that heavy work on a weak device. Same pairing and encryption as
-// settings; the body is gzip-compressed, then sealed. The movie genres the PC
-// looked up (/v1/genres) travel the same way.
+// settings; the body is gzip-compressed, then sealed. What the PC looked
+// up at TMDB (/v1/genres, see genres.go) travels the same way.
 
 import (
 	"bytes"
@@ -35,21 +35,12 @@ func gzipped(b []byte) []byte {
 	return buf.Bytes()
 }
 
-// PublishGenres stores the movie genres and wakes long-polling devices. The
-// version is a time, so it also differs after the PC app restarts.
-func (s *Server) PublishGenres(genresJSON []byte) {
-	blob := gzipped(genresJSON)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.genres = shared{blob, max(s.genres.ver+1, time.Now().UnixMilli())}
-	s.version++
-	close(s.changed)
-	s.changed = make(chan struct{})
-}
-
 type epgReq struct {
 	Pub   string `json:"pub"`
 	Nonce string `json:"nonce"`
+	// Genres only: the collection and version the device has.
+	Base  string `json:"base,omitempty"`
+	Since int64  `json:"since,omitempty"`
 }
 
 // PublishEPG stores the latest guide JSON (as produced by the VPN core) and
@@ -65,15 +56,17 @@ func (s *Server) PublishEPG(guideJSON []byte) {
 }
 
 func (s *Server) handleEPG(w http.ResponseWriter, r *http.Request) {
-	s.serveShared(w, r, "epg", &s.epg)
-}
-func (s *Server) handleGenres(w http.ResponseWriter, r *http.Request) {
-	s.serveShared(w, r, "genres", &s.genres)
+	s.serveShared(w, r, "epg", func(epgReq) ([]byte, int64) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.epg.blob, s.epg.ver
+	})
 }
 
-// serveShared serves a sealed result to approved devices.
+// serveShared serves a sealed result to approved devices. get returns its
+// gzipped JSON (nil = none yet) and version.
 // Response body: nonce || XChaCha20-Poly1305(gzip(json)); version in a header.
-func (s *Server) serveShared(w http.ResponseWriter, r *http.Request, kind string, from *shared) {
+func (s *Server) serveShared(w http.ResponseWriter, r *http.Request, kind string, get func(epgReq) ([]byte, int64)) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method", http.StatusMethodNotAllowed)
 		return
@@ -92,12 +85,12 @@ func (s *Server) serveShared(w http.ResponseWriter, r *http.Request, kind string
 	s.mu.Lock()
 	d := s.devices[req.Pub]
 	approved := d != nil && d.Status == "approved"
-	blob, ver := from.blob, from.ver
 	s.mu.Unlock()
 	if !approved {
 		http.Error(w, "not approved", http.StatusForbidden)
 		return
 	}
+	blob, ver := get(req)
 	if blob == nil {
 		w.WriteHeader(http.StatusNoContent) // PC has none yet
 		return
@@ -127,11 +120,6 @@ func PullEPG(ctx context.Context, pr PullRequest) ([]byte, int64, error) {
 	return pullShared(ctx, pr, "epg")
 }
 
-// PullGenres is the same for the movie genres.
-func PullGenres(ctx context.Context, pr PullRequest) ([]byte, int64, error) {
-	return pullShared(ctx, pr, "genres")
-}
-
 func pullShared(ctx context.Context, pr PullRequest, kind string) ([]byte, int64, error) {
 	priv, err := b64.DecodeString(pr.Priv)
 	if err != nil || len(priv) != 32 {
@@ -154,7 +142,7 @@ func pullShared(ctx context.Context, pr PullRequest, kind string) ([]byte, int64
 	}
 	salt := make([]byte, 32)
 	rand.Read(salt)
-	body, _ := json.Marshal(epgReq{Pub: b64.EncodeToString(pub), Nonce: b64.EncodeToString(salt)})
+	body, _ := json.Marshal(epgReq{Pub: b64.EncodeToString(pub), Nonce: b64.EncodeToString(salt), Base: pr.Base, Since: pr.Since})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+pr.Addr+"/v1/"+kind, bytes.NewReader(body))
 	if err != nil {
 		return nil, 0, err

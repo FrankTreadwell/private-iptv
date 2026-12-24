@@ -28,6 +28,8 @@ class VodItem {
     this.tmdb = 0,
     this.genreText = '',
     this.genres = 0,
+    this.released = 0,
+    this.votes = 0,
     this.quality,
     this.versions = const [],
     String? title,
@@ -53,6 +55,7 @@ class VodItem {
       tmdb: first((it) => it.tmdb, 0),
       genreText: first((it) => it.genreText, ''),
       genres: genres,
+      released: first((it) => it.released, 0),
       versions: all,
       searchKey: {for (final it in all) it.searchKey}.join(' '),
     );
@@ -80,6 +83,27 @@ class VodItem {
   final String genreText;
   final int genres;
 
+  /// 20190531, 0 = only [year] is known, if that.
+  final int released;
+
+  /// How many people [rating] comes from, 0 = unknown.
+  final int votes;
+
+  /// To sort by. With only a year, a title added in that year counts as
+  /// released when it was added: new films get there soon after release.
+  int get releasedAbout {
+    if (released > 0 || year == 0) return released;
+    final d = DateTime.fromMillisecondsSinceEpoch(added * 1000, isUtc: true);
+    return d.year == year ? year * 10000 + d.month * 100 + d.day : year * 10000;
+  }
+
+  /// To sort by: a rating by few people counts as closer to average, or
+  /// unknown films with a single 10 would be on top.
+  double get score => rating == 0 ? 0 : (rating * (votes + 1) + 6.5 * 500) / (votes + 1 + 500);
+
+  /// To sort by: "The Matrix" is under M.
+  late final String sortTitle = foldTitle(title).replaceFirst(RegExp(r'^(the|an?) (?=.)'), '');
+
   /// [title] prepared for searching (see [foldTitle]).
   final String searchKey;
 
@@ -88,9 +112,50 @@ class VodItem {
 
   VodItem withQuality(VodQuality q) => _copy(categories, genres, q);
 
-  VodItem _copy(List<int> categories, int genres, [VodQuality? q]) => VodItem(
-      kind: kind, id: id, name: name, categories: categories, poster: poster, year: year, rating: rating, added: added, ext: ext, //
+  /// With what TMDB says, unless its film is clearly another one (the
+  /// provider's number is wrong).
+  VodItem withTmdb(TmdbMovie t, int genres) {
+    final at = t.released ?? 0;
+    if (t.released == null || year > 0 && at > 0 && (at ~/ 10000 - year).abs() > 2) return withGenres(genres);
+    return _copy(categories, genres, null, at > 0 ? at : null, t.votes > 0 ? t : null);
+  }
+
+  VodItem _copy(List<int> categories, int genres, [VodQuality? q, int? date, TmdbMovie? rated]) => VodItem(
+      kind: kind, id: id, name: name, categories: categories, poster: poster, added: added, ext: ext, //
+      year: year > 0 || date == null ? year : date ~/ 10000, released: date ?? released, //
+      rating: rated?.rating ?? rating, votes: rated?.votes ?? votes, //
       tmdb: tmdb, genreText: genreText, genres: genres, title: title, searchKey: searchKey, quality: q ?? quality, versions: versions);
+}
+
+enum VodSort {
+  released('Release date'),
+  rating('Highest rated'),
+  title('A–Z');
+
+  const VodSort(this.label);
+  final String label;
+
+  /// A sorted copy. Titles without a date or a rating come last.
+  List<VodItem> apply(List<VodItem> items) {
+    int by(VodItem a, VodItem b) {
+      final c = switch (this) {
+        released => b.releasedAbout.compareTo(a.releasedAbout),
+        rating => b.score.compareTo(a.score),
+        title => _letterFirst(a.sortTitle).compareTo(_letterFirst(b.sortTitle)),
+      };
+      if (c != 0) return c;
+      final t = a.sortTitle.compareTo(b.sortTitle);
+      if (t != 0) return t;
+      final d = b.releasedAbout.compareTo(a.releasedAbout);
+      return d != 0 ? d : a.id.compareTo(b.id);
+    }
+
+    return items.toList()..sort(by);
+  }
+
+  // A to Z, then numbers and other alphabets.
+  static bool _isLetter(String s) => s.isNotEmpty && s.codeUnitAt(0) >= 0x61 && s.codeUnitAt(0) <= 0x7a;
+  static String _letterFirst(String s) => _isLetter(s) ? s : '~$s';
 }
 
 class VodCatalog {
@@ -152,6 +217,7 @@ class VodCatalog {
             ext: e[7] as String,
             tmdb: e.length > 8 ? e[8] as int : 0,
             genreText: e.length > 9 ? e[9] as String : '',
+            released: e.length > 10 ? e[10] as int : 0,
           ),
       ],
     );

@@ -120,14 +120,17 @@ func PublishEPGIfRunning(guideJSON string) {
 // {"none":true} when the PC has none yet, or {"error":...}. Blocking.
 func EPGPullJSON(req string) string { return pullSharedJSON(req, PullEPG) }
 
-// GenresPullJSON is the same for the movie genres.
+// GenresPullJSON is the same for the TMDB data, but the answer holds only
+// what changed since the version in the request ("delta":true).
 func GenresPullJSON(req string) string { return pullSharedJSON(req, PullGenres) }
 
 func GenresPublishJSON(genres string) string {
-	if !json.Valid([]byte(genres)) {
-		return `{"error":"invalid genres"}`
-	}
-	return withServer(func(s *Server) string { s.PublishGenres([]byte(genres)); return `{"ok":true}` })
+	return withServer(func(s *Server) string {
+		if err := s.PublishGenres([]byte(genres)); err != nil {
+			return errJSON(err)
+		}
+		return `{"ok":true}`
+	})
 }
 
 func pullSharedJSON(req string, pull func(context.Context, PullRequest) ([]byte, int64, error)) string {

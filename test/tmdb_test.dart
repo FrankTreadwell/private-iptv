@@ -8,6 +8,7 @@ import 'package:private_iptv/core/epg.dart';
 import 'package:private_iptv/core/gateway.dart';
 import 'package:private_iptv/core/settings_store.dart';
 import 'package:private_iptv/core/tmdb.dart';
+import 'package:private_iptv/core/vod_genres.dart';
 import 'package:private_iptv/core/vpn_core.dart';
 
 void main() {
@@ -128,6 +129,106 @@ void main() {
     expect(tmdb.known.keys, unorderedEquals([7, 8, 9]));
     expect(tmdb.known[7]!.genres, isEmpty);
     expect(tmdb.error, isNull);
+  });
+
+  test('dates and ratings: shows too, and earlier answers are asked again', () async {
+    final today = DateTime.now().millisecondsSinceEpoch ~/ Duration.millisecondsPerDay;
+    tmdb.known = TmdbGenres.decode(jsonEncode({
+      'v': 1,
+      'movies': {
+        '5': [today, 'en', [18]]
+      }
+    }));
+    final urls = <String>[];
+    tmdb.fetch = (url) async {
+      urls.add(Uri.parse(url).path);
+      final tv = url.contains('/tv/');
+      return utf8.encode(jsonEncode({'original_language': 'en', 'genres': [], tv ? 'first_air_date' : 'release_date': tv ? '2011-04-17' : '', 'vote_average': 8.4, 'vote_count': 12}));
+    };
+    tmdb.want([5, -5]);
+    await done();
+    expect(urls, ['/3/movie/5', '/3/tv/5']);
+    tmdb.want([5, -5]);
+    expect(tmdb.running, isFalse, reason: 'no date is an answer too');
+    final back = TmdbGenres.decode(TmdbGenres.encode(tmdb.known));
+    expect((back[5]!.released, back[-5]!.released, back[-5]!.rating, back[-5]!.votes), (0, 20110417, 8.4, 12));
+  });
+
+  test('new releases are refreshed every two weeks, the rest after five months', () async {
+    final now = DateTime.now(), today = now.millisecondsSinceEpoch ~/ Duration.millisecondsPerDay;
+    int date(int daysAgo) {
+      final d = now.subtract(Duration(days: daysAgo));
+      return d.year * 10000 + d.month * 100 + d.day;
+    }
+
+    TmdbMovie m(int askedAgo, int released) => TmdbMovie(const [18], 'en', today - askedAgo, released: released);
+    tmdb.known = {
+      1: m(13, date(30)),
+      2: m(14, date(30)),
+      3: m(14, date(-60)), // not out yet
+      4: m(100, date(400)),
+      5: m(150, date(400)),
+      6: m(100, 0), // no date
+    };
+    tmdb.want([1, 2, 3, 4, 5, 6]);
+    await done();
+    expect(asked, [2, 3, 5]);
+  });
+
+  test('a phone/TV adds the changes to its own copy and keeps it', () async {
+    final docs = <Map<String, dynamic>>[];
+    tmdb.publishTo((j) => docs.add(jsonDecode(j) as Map<String, dynamic>));
+    tmdb.want([1, 2]);
+    await done();
+    tmdb.want([3]);
+    await done();
+    final [first, second] = docs;
+    expect(second['base'], first['base']);
+    expect(second['ver'], greaterThan(first['ver'] as int));
+    int rev(String id) => ((second['movies'] as Map)[id] as List).last as int;
+    expect([rev('1'), rev('2'), rev('3')], [first['ver'], first['ver'], second['ver']], reason: 'only 3 is news');
+
+    // The device: everything first, then what changed.
+    final pcFile = tmdb.file!;
+    tmdb
+      ..clear()
+      ..file = File('${dir.path}/device.json');
+    await tmdb.receive(jsonEncode({...first, 'delta': false}));
+    final change = {...second, 'delta': true, 'movies': {'3': (second['movies'] as Map)['3']}};
+    await tmdb.receive(jsonEncode(change));
+    expect(tmdb.known.keys, unorderedEquals([1, 2, 3]));
+
+    tmdb.clear(); // restarted
+    await tmdb.load();
+    expect(tmdb.known.keys, unorderedEquals([1, 2, 3]));
+    expect((tmdb.base, tmdb.version), (second['base'], second['ver']), reason: 'it can ask for changes since then');
+    await expectLater(tmdb.receive(jsonEncode({...change, 'base': 'other'})), throwsStateError);
+    await tmdb.receive(jsonEncode({...first, 'base': 'other', 'delta': false}));
+    expect(tmdb.known.keys, unorderedEquals([1, 2]), reason: 'another PC: start over');
+
+    // The PC after a restart offers the same version, so nothing is sent.
+    tmdb
+      ..clear()
+      ..file = pcFile;
+    await tmdb.load();
+    expect(docs.last['ver'], second['ver']);
+  });
+
+  test('a file from before versions gets one', () async {
+    final today = DateTime.now().millisecondsSinceEpoch ~/ Duration.millisecondsPerDay;
+    await tmdb.file!.writeAsString(jsonEncode({
+      'v': 1,
+      'movies': {
+        '5': [today, 'en', [18]]
+      }
+    }));
+    final docs = <Map<String, dynamic>>[];
+    tmdb.publishTo((j) => docs.add(jsonDecode(j) as Map<String, dynamic>));
+    await tmdb.load();
+    expect(docs.single['base'], isNotEmpty);
+    expect(docs.single['ver'], greaterThan(0));
+    expect(jsonDecode(await tmdb.file!.readAsString()), docs.single);
+    expect(tmdb.known[5]!.released, isNull, reason: 'still to be asked again');
   });
 
   test('old answers are dropped after six months', () {

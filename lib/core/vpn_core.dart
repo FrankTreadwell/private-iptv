@@ -8,6 +8,7 @@ import 'package:ffi/ffi.dart';
 import 'epg.dart';
 import 'vod.dart';
 import 'vod_genres.dart';
+import 'vod_store.dart';
 import 'vod_versions.dart';
 
 /// Bindings to the Go VPN core (piacore.dll / libpiacore.so).
@@ -191,12 +192,18 @@ class VpnCore {
       });
 
   /// Downloads the movie or series list through the tunnel and decodes it, all
-  /// on a background isolate. [allLanguages]: see [VodGenres.sort].
-  static Future<VodCatalog> vodCatalog(VodKind kind, String requestJson, {required bool allLanguages}) => Isolate.run(() {
+  /// on a background isolate, which also saves it to [savePath].
+  static Future<VodCatalog> vodCatalog(VodListId id, String requestJson, {String? savePath}) => Isolate.run(() {
         final n = _Native.instance;
         final p = requestJson.toNativeUtf8();
         try {
-          return VodVersions.merge(VodGenres.sort(VodCatalog.decode(kind, n.take(n.vodCatalog(p))), allLanguages: allLanguages));
+          final c = VodVersions.merge(VodGenres.sort(VodCatalog.decode(id.kind, n.take(n.vodCatalog(p))), allLanguages: id.allLanguages));
+          try {
+            if (savePath != null) VodStore.write(savePath, id, c, DateTime.now());
+          } catch (_) {
+            // Disk full, say. The list itself is fine; the next start downloads it again.
+          }
+          return c;
         } finally {
           malloc.free(p);
         }
@@ -235,11 +242,11 @@ class SyncCore {
   static Future<Map<String, dynamic>> pull(Map<String, Object?> req) =>
       Isolate.run(() => _call1(_Native.instance.syncPull, jsonEncode(req)));
 
-  /// PC: offers the movie genres to devices.
+  /// PC: offers what TMDB said (see TmdbGenres) to devices.
   static Map<String, dynamic> publishGenres(String json) => _call1(_Native.instance.syncPublishGenres, json);
 
-  /// The PC's movie genres (see TmdbGenres). Null when it has none; throws on
-  /// failure.
+  /// What changed in it since 'since' in [req]. Null when the PC has none;
+  /// throws on failure.
   static Future<String?> pullGenres(Map<String, Object?> req) {
     final arg = jsonEncode(req);
     return Isolate.run(() {

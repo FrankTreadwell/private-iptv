@@ -25,9 +25,9 @@ func TestVodItemsToleratesPanelQuirks(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := json.Marshal(got)
-	want := `[["10","Heat (1995)",[0,1],"http://i/h.jpg",1995,8.3,1700000000,"mkv",949,""],` +
-		`["11","Up",[1],"",2009,7,1700000001,"mp4",14160,"Family"],` +
-		`["12","Untitled 12",[],"",0,0,0,"",0,""]]`
+	want := `[["10","Heat (1995)",[0,1],"http://i/h.jpg",1995,8.3,1700000000,"mkv",949,"",0],` +
+		`["11","Up",[1],"",2009,7,1700000001,"mp4",14160,"Family",0],` +
+		`["12","Untitled 12",[],"",0,0,0,"",0,"",0]]`
 	if string(b) != want {
 		t.Fatalf("\n got %s\nwant %s", b, want)
 	}
@@ -36,7 +36,7 @@ func TestVodItemsToleratesPanelQuirks(t *testing.T) {
 func TestVodSeriesKeyedByNumber(t *testing.T) {
 	in := `{"0":{"series_id":5,"name":"Dark","cover":"http://i/d.jpg","releaseDate":"2017-12-01","last_modified":"1600000000","category_id":"1"}}`
 	got, err := parseVodItems(strings.NewReader(in), "series_id", testCats)
-	if err != nil || len(got) != 1 || got[0][0] != "5" || got[0][3] != "http://i/d.jpg" || got[0][4] != 2017 {
+	if err != nil || len(got) != 1 || got[0][0] != "5" || got[0][3] != "http://i/d.jpg" || got[0][4] != 2017 || got[0][10] != 20171201 {
 		t.Fatalf("%v %v", got, err)
 	}
 }

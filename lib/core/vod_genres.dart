@@ -36,7 +36,7 @@ enum VodGenre {
 
 /// What TMDB says about a movie.
 class TmdbMovie {
-  const TmdbMovie(this.genres, this.language, this.day);
+  const TmdbMovie(this.genres, this.language, this.day, {this.released, this.rating = 0, this.votes = 0, this.rev = 0});
 
   /// TMDB's genre numbers; empty if it doesn't know the movie.
   final List<int> genres;
@@ -44,6 +44,15 @@ class TmdbMovie {
 
   /// When it was looked up, in days since 1970.
   final int day;
+
+  /// 20190531; 0 = TMDB has no date, null = not asked for yet (looked up by
+  /// an earlier version).
+  final int? released;
+  final double rating; // out of 10
+  final int votes;
+
+  /// The version of the PC's collection it came with (see TmdbGenres.version).
+  final int rev;
 }
 
 /// Sorts titles into genres. Pure (no I/O).
@@ -201,16 +210,19 @@ abstract final class VodGenres {
   /// [allLanguages], without the movies made in another language: the
   /// provider's names don't tell those apart. Anime stays.
   static VodCatalog withTmdb(VodCatalog base, Map<int, TmdbMovie> known, {bool allLanguages = false}) {
-    if (base.kind != VodKind.movie || known.isEmpty) return base;
+    if (known.isEmpty) return base;
+    if (base.kind == VodKind.series) {
+      return base.withItems([for (final it in base.items) known[-it.tmdb] == null ? it : it.withTmdb(known[-it.tmdb]!, it.genres)]);
+    }
     final items = <VodItem>[];
     for (final it in base.items) {
-      final t = it.genres == 0 ? null : known[it.tmdb]; // 0: Italian, or not sorted
-      if (t == null) {
-        items.add(it);
+      final t = known[it.tmdb];
+      if (t == null || it.genres == 0) { // 0: Italian, or not sorted
+        items.add(t == null ? it : it.withTmdb(t, 0));
         continue;
       }
       final m = t.genres.isEmpty ? it.genres : _from(t, it.genres);
-      if (allLanguages || _languages.contains(t.language) || m & VodGenre.anime.bit != 0) items.add(it.withGenres(m));
+      if (allLanguages || _languages.contains(t.language) || m & VodGenre.anime.bit != 0) items.add(it.withTmdb(t, m));
     }
     return base.withItems(items);
   }

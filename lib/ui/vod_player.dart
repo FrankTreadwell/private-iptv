@@ -32,6 +32,8 @@ class VodPlayer {
 
   static final _all = <VodPlayer>{};
 
+  static bool get anyOpen => _all.any((p) => p._open != null);
+
   /// The connections are about to be replaced; the screen reopens the title.
   static Future<void> stopAllForReset() async {
     for (final p in _all.toList()) {

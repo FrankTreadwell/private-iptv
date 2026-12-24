@@ -22,7 +22,7 @@ import 'package:private_iptv/ui/vod_screen.dart';
 void main() {
   final app = AppController.instance;
   final lib = VodLibrary.instance;
-  final download = lib.downloadCatalog, fetch = lib.fetchText, save = lib.saveLanguages;
+  final download = lib.downloadCatalog, fetch = lib.fetchText, save = lib.saveLanguages, readSaved = lib.readSaved;
   late List<bool> saved;
   late List<VodKind> downloads;
 
@@ -68,7 +68,8 @@ void main() {
       ..clear()
       ..downloadCatalog = download
       ..fetchText = fetch
-      ..saveLanguages = save;
+      ..saveLanguages = save
+      ..readSaved = readSaved;
     app
       ..settings = Settings()
       ..vpn = VpnStatus.disconnected
@@ -117,6 +118,93 @@ void main() {
     expect(find.text('1 found'), findsOneWidget);
     expect(downloads, hasLength(2));
     expect(t.takeException(), isNull);
+  });
+
+  for (final tv in [false, true]) {
+    testWidgets('${tv ? 'TV' : 'phone'}: the saved list shows at once, and an update waits until it is not in the way', (t) async {
+      Device.isTv = tv;
+      size(t, tv ? 960 : 390, tv ? 540 : 800);
+      final arrive = Completer<VodCatalog>();
+      lib.readSaved = (id) async => (make(id.kind), DateTime.now().subtract(const Duration(days: 1)));
+      lib.downloadCatalog = (k, _) {
+        downloads.add(k);
+        return arrive.future;
+      };
+      await home(t);
+      await t.tap(find.text('Movies'));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 100));
+      expect(find.text('Film 0'), findsOneWidget);
+      expect(downloads, [VodKind.movie], reason: 'a day old');
+
+      bool onPoster() => FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<PosterCard>() != null;
+      if (tv) {
+        for (var i = 0; i < 6 && !onPoster(); i++) {
+          await t.sendKeyEvent(i.isEven ? LogicalKeyboardKey.arrowRight : LogicalKeyboardKey.arrowDown);
+          await t.pump(const Duration(milliseconds: 200));
+        }
+        expect(onPoster(), isTrue);
+      } else {
+        await t.drag(find.byType(GridView), const Offset(0, -300));
+        await t.pump(const Duration(milliseconds: 200));
+      }
+      final before = [for (final e in find.byType(PosterCard).evaluate()) (e.widget as PosterCard).item.title];
+      final old = make(VodKind.movie);
+      arrive.complete(VodCatalog(VodKind.movie, old.categories, [
+        VodItem(kind: VodKind.movie, id: 'new', name: 'Brand New', categories: const [0], added: 5000),
+        ...old.items,
+      ]));
+      await t.pumpAndSettle();
+      // (The progress bar is gone, so a different number may fit.)
+      expect([for (final e in find.byType(PosterCard).evaluate().take(6)) (e.widget as PosterCard).item.title], before.take(6));
+      if (tv) {
+        expect(onPoster(), isTrue);
+        await t.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await t.pumpAndSettle();
+        await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      } else {
+        await t.tap(find.text('Show updates'));
+      }
+      await t.pumpAndSettle();
+      expect(find.text('Brand New'), findsOneWidget);
+      expect(find.text('Show updates'), findsNothing);
+      if (tv) expect(onPoster(), isTrue);
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  testWidgets('a fresh saved list needs no download, nor the VPN', (t) async {
+    size(t, 390, 800);
+    app.vpn = VpnStatus.disconnected;
+    lib.readSaved = (id) async => (make(id.kind), DateTime.now().subtract(const Duration(hours: 1)));
+    await home(t);
+    await t.tap(find.text('Movies'));
+    await t.pumpAndSettle();
+    expect(find.text('Film 0'), findsOneWidget);
+    expect(downloads, isEmpty);
+  });
+
+  test('a failed update keeps the saved list and does not hammer the provider', () async {
+    lib.readSaved = (id) async => (make(id.kind), DateTime.now().subtract(const Duration(days: 2)));
+    lib.downloadCatalog = (k, _) async {
+      downloads.add(k);
+      throw ProviderHttpException(500);
+    };
+    for (var i = 0; i < 3; i++) {
+      await lib.ensure(VodKind.movie);
+    }
+    expect(downloads, hasLength(1));
+    expect(lib.catalog(VodKind.movie)!.items, hasLength(60));
+    expect(lib.error(VodKind.movie), isNull);
+  });
+
+  test('after a login change the saved list is updated even if it is new', () async {
+    lib.readSaved = (id) async => (make(id.kind), DateTime.now());
+    await lib.ensure(VodKind.movie);
+    expect(downloads, isEmpty);
+    app.settings.iptvUser = 'someone else';
+    await lib.ensure(VodKind.movie);
+    expect(downloads, [VodKind.movie]);
   });
 
   testWidgets('categories filter the grid', (t) async {
@@ -231,6 +319,67 @@ void main() {
     expect(find.text('Django'), findsOneWidget);
     expect(t.takeException(), isNull);
   });
+
+  for (final tv in [false, true]) {
+    testWidgets('${tv ? 'TV' : 'phone'}: sorting', (t) async {
+      Device.isTv = tv;
+      size(t, tv ? 960 : 400, tv ? 540 : 900);
+      lib.downloadCatalog = (k, _) async => VodCatalog(k, [
+            'Action'
+          ], [
+            VodItem(kind: k, id: '1', name: 'Beta', categories: const [0], added: 3, released: 20200101, rating: 5),
+            VodItem(kind: k, id: '2', name: 'Alpha', categories: const [0], added: 2, released: 20100101, rating: 7),
+            VodItem(kind: k, id: '3', name: 'Gamma', categories: const [0], added: 1, released: 20260101, rating: 6),
+          ]);
+      List<String> order() => [for (final e in find.byType(PosterCard).evaluate()) (e.widget as PosterCard).item.title];
+      await home(t);
+      await t.tap(find.text('Movies'));
+      await t.pumpAndSettle();
+      expect(order(), ['Beta', 'Alpha', 'Gamma']);
+      expect(find.byTooltip('Sort'), findsNothing); // recently added
+      if (!tv) {
+        await t.tap(find.byTooltip('Categories'));
+        await t.pumpAndSettle();
+      }
+      await t.tap(find.text('All movies'));
+      await t.pumpAndSettle();
+      expect(order(), ['Gamma', 'Beta', 'Alpha']);
+      if (tv) {
+        bool onPoster() => FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<PosterCard>() != null;
+        for (var i = 0; i < 6 && !onPoster(); i++) {
+          await t.sendKeyEvent(i.isEven ? LogicalKeyboardKey.arrowRight : LogicalKeyboardKey.arrowDown);
+          await t.pumpAndSettle();
+        }
+        expect(onPoster(), isTrue);
+        await t.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await t.pumpAndSettle();
+        expect(FocusManager.instance.primaryFocus?.debugLabel, 'sort');
+        await t.sendKeyEvent(LogicalKeyboardKey.enter);
+        await t.pumpAndSettle();
+        expect(find.text('A–Z'), findsOneWidget);
+        await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await t.pumpAndSettle();
+        await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      } else {
+        await t.tap(find.byTooltip('Sort'));
+        await t.pumpAndSettle();
+        await t.tap(find.text('Highest rated'));
+      }
+      await t.pumpAndSettle();
+      expect(order(), ['Alpha', 'Gamma', 'Beta']);
+      if (tv) {
+        await t.sendKeyEvent(LogicalKeyboardKey.arrowDown); // back to the posters
+        await t.pumpAndSettle();
+        expect(FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<PosterCard>(), isNotNull);
+      }
+      await t.tap(find.byTooltip('Sort'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('A–Z'));
+      await t.pumpAndSettle();
+      expect(order(), ['Alpha', 'Beta', 'Gamma']);
+      expect(t.takeException(), isNull);
+    });
+  }
 
   testWidgets('TV: the remote reaches the grid, scrolls it and opens a title', (t) async {
     Device.isTv = true;

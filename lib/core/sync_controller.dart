@@ -371,7 +371,7 @@ class PhoneSyncClient extends ChangeNotifier {
           final ev = (r['epgVersion'] as num?)?.toInt() ?? 0;
           if (ev != 0 && ev != _epgVer) unawaited(_fetchEpg(ev));
           final gv = (r['genresVersion'] as num?)?.toInt() ?? 0;
-          if (gv != 0 && gv != _genresVer) unawaited(_fetchGenres(gv));
+          if (gv != 0) unawaited(_fetchGenres(gv));
         default:
           await Future<void>.delayed(const Duration(seconds: 5));
       }
@@ -419,19 +419,25 @@ class PhoneSyncClient extends ChangeNotifier {
     }
   }
 
-  int _genresVer = 0;
   bool _genresFetching = false;
 
-  /// Movie genres the PC looked up (see TmdbGenres).
+  /// What the PC looked up at TMDB: only the changes since this device's own
+  /// copy, which survives restarts (see TmdbGenres).
   Future<void> _fetchGenres(int version) async {
     if (_genresFetching) return;
     _genresFetching = true;
     try {
-      final g = await SyncCore.pullGenres({'addr': _addr, 'priv': _priv, 'pinnedPub': _serverPub});
-      if (g != null) {
-        await TmdbGenres.instance.receive(g);
-        _genresVer = version;
-      }
+      final tmdb = TmdbGenres.instance;
+      await tmdb.load();
+      if (tmdb.version == version) return;
+      final g = await SyncCore.pullGenres({
+        'addr': _addr,
+        'priv': _priv,
+        'pinnedPub': _serverPub,
+        'base': tmdb.base,
+        'since': tmdb.known.isEmpty ? 0 : tmdb.version,
+      });
+      if (g != null) await tmdb.receive(g);
     } catch (_) {
       // Retried on the next sync answer, like the guide.
     } finally {

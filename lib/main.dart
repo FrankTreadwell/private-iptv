@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 
 import 'core/app_controller.dart';
+import 'core/daily_check.dart';
 import 'core/device.dart';
 import 'core/updater.dart';
 import 'ui/live_player.dart';
@@ -68,6 +69,7 @@ Future<void> main(List<String> args) async {
     });
   }
   Updater.instance.start();
+  if (Platform.isWindows) DailyCheck.instance.start();
   runApp(const PrivateIptvApp());
 }
 

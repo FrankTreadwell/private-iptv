@@ -103,6 +103,9 @@ class AppController extends ChangeNotifier {
   /// Set by the UI: closes every open stream (they resume after the reset).
   Future<void> Function()? stopStreams;
 
+  /// Set by the UI: whether a stream is open here, playing or paused.
+  bool Function()? isStreaming;
+
   /// Goes up whenever the channels come from a different login, so anything
   /// still playing with the old one must be reopened.
   int loginRev = 0;

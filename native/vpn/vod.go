@@ -28,8 +28,9 @@ type vodCatalog struct {
 	Categories [][2]string `json:"categories"` // id, name
 	// Entries are arrays to keep the result small:
 	// id, name, category indexes, poster, year, rating, added (unix), extension,
-	// TMDB number (0 = unknown), genre text (series only)
-	Items [][10]any `json:"items"`
+	// TMDB number (0 = unknown), genre text (series only),
+	// release date as 20190531 (0 = unknown)
+	Items [][11]any `json:"items"`
 }
 
 const (
@@ -153,12 +154,12 @@ func parseVodCategories(r io.Reader) ([][2]string, error) {
 	return out, err
 }
 
-func parseVodItems(r io.Reader, idKey string, cats [][2]string) ([][10]any, error) {
+func parseVodItems(r io.Reader, idKey string, cats [][2]string) ([][11]any, error) {
 	index := make(map[string]int, len(cats))
 	for i, c := range cats {
 		index[c[0]] = i
 	}
-	out := [][10]any{}
+	out := [][11]any{}
 	seen := 0
 	err := eachJSON(r, func(d *json.Decoder) error {
 		var e vodEntry
@@ -187,7 +188,7 @@ func parseVodItems(r io.Reader, idKey string, cats [][2]string) ([][10]any, erro
 				in = append(in, i)
 			}
 		}
-		out = append(out, [10]any{
+		out = append(out, [11]any{
 			id, name, in,
 			firstOf(e.Icon, e.Cover),
 			vodYear(string(e.Year), firstOf(e.ReleaseDate, e.ReleaseDate2), name),
@@ -196,6 +197,7 @@ func parseVodItems(r io.Reader, idKey string, cats [][2]string) ([][10]any, erro
 			strings.TrimPrefix(string(e.Ext), "."),
 			vodTime(firstOf(e.Tmdb, e.TmdbID)), // same rules: a positive whole number
 			string(e.Genre),
+			vodDate(firstOf(e.ReleaseDate, e.ReleaseDate2)),
 		})
 		return nil
 	})
@@ -241,6 +243,18 @@ func vodYear(year, date, name string) int {
 		return ok(n[l-5 : l-1])
 	}
 	return 0
+}
+
+// vodDate turns "2019-05-31" (or longer) into 20190531. 0 = no full date.
+func vodDate(s string) int {
+	if len(s) < 10 {
+		return 0
+	}
+	t, err := time.Parse("2006-01-02", s[:10])
+	if err != nil || t.Year() < 1880 || t.Year() > 2100 {
+		return 0
+	}
+	return t.Year()*10000 + int(t.Month())*100 + t.Day()
 }
 
 func vodRating(s string) float64 {

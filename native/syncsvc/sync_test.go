@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -204,19 +205,69 @@ func TestGenreSharing(t *testing.T) {
 		t.Fatalf("expected none: %q %v", g, err)
 	}
 	s.PublishEPG([]byte(`{"channels":[]}`))
-	genres := `{"v":1,"movies":{"949":[20000,"en",[80,18]]}}`
-	s.PublishGenres([]byte(genres))
+	publish := func(doc string) {
+		t.Helper()
+		if err := s.PublishGenres([]byte(doc)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// got returns the ids sent to a device that has version since of base.
+	got := func(base string, since int64) (ids string, delta bool, ver int64) {
+		t.Helper()
+		p := pr
+		p.Base, p.Since = base, since
+		g, ver, err := PullGenres(ctx, p)
+		var d struct {
+			Base   string
+			Ver    int64
+			Delta  bool
+			Movies map[string]json.RawMessage
+		}
+		if err != nil || json.Unmarshal(g, &d) != nil || d.Ver != ver {
+			t.Fatalf("%q %d %v", g, ver, err)
+		}
+		var l []string
+		for id := range d.Movies {
+			l = append(l, id)
+		}
+		sort.Strings(l)
+		return strings.Join(l, " "), d.Delta, ver
+	}
+	v1 := `{"v":2,"base":"a","ver":100,"movies":{"949":[20000,"en",[80,18],0,8.1,5,100],"-7":[20000,"en",[],null,0,0,90]}}`
+	publish(v1)
 	r, err := Pull(ctx, pr)
 	if err != nil || r.GenresVer == 0 || r.EpgVer != 1 {
 		t.Fatalf("%+v %v", r, err)
 	}
-	g, ver, err := PullGenres(ctx, pr)
-	if err != nil || string(g) != genres || ver != r.GenresVer {
-		t.Fatalf("%q %d %v", g, ver, err)
+	if ids, delta, ver := got("", 0); ids != "-7 949" || delta || ver != 100 || r.GenresVer != 100 {
+		t.Fatal("a new device gets everything", ids, delta, ver)
 	}
-	s.PublishGenres([]byte(genres))
-	if r2, _ := Pull(ctx, pr); r2.GenresVer <= r.GenresVer {
-		t.Fatal("the version must go up")
+	publish(v1)
+	if r2, _ := Pull(ctx, pr); r2.Version != r.Version {
+		t.Fatal("the same version again must not wake devices")
+	}
+	publish(`{"v":2,"base":"a","ver":120,"movies":{"949":[20000,"en",[80,18],0,8.1,5,100],"-7":[20001,"en",[],20200101,7,9,120],"5":[20001,"en",[],0,0,0,115]}}`)
+	if r2, _ := Pull(ctx, pr); r2.GenresVer != 120 || r2.Version <= r.Version {
+		t.Fatalf("%+v", r2)
+	}
+	for _, c := range []struct {
+		base  string
+		since int64
+		ids   string
+		delta bool
+	}{
+		{"a", 100, "-7 5", true},
+		{"a", 115, "-7", true},
+		{"a", 120, "", true},
+		{"a", 130, "-7 5 949", false}, // newer than the PC's (it lost some): start over
+		{"b", 100, "-7 5 949", false}, // from another PC
+	} {
+		if ids, delta, _ := got(c.base, c.since); ids != c.ids || delta != c.delta {
+			t.Errorf("%+v: got %q %v", c, ids, delta)
+		}
+	}
+	if s.PublishGenres([]byte(`{"v":1,"movies":{}}`)) == nil {
+		t.Fatal("no version")
 	}
 	stranger := pr
 	stranger.Priv = newKey(t)
